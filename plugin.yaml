@@ -1,0 +1,89 @@
+name: n8n
+label: n8n
+kind: standalone
+version: 1.0.0
+description: >
+  n8n automation for Hermes Agent: each profile gets its own n8n account, with
+  tools to inspect, edit, publish and run workflows under a tag allowlist,
+  draft-only edits, version-checked saves, masked secrets, separate switches for
+  going live and running, an audit log, and n8n-cli for coding sub-agents.
+author: Hossein Mazrooei
+provides_tools:
+  - n8n_status
+  - n8n_list_workflows
+  - n8n_get_workflow
+  - n8n_list_executions
+  - n8n_get_execution
+  - n8n_create_workflow
+  - n8n_update_workflow
+  - n8n_archive_workflow
+  - n8n_publish_workflow
+  - n8n_unpublish_workflow
+  - n8n_run_workflow
+  - n8n_trigger_webhook
+  - n8n_retry_execution
+  - n8n_stop_execution
+# Nothing is required at install time: run `hermes n8n setup` once per
+# profile. All settings are per profile, in that profile's .env.
+optional_env:
+  - name: N8N_URL
+    description: "n8n base URL, e.g. https://n8n.example.com"
+    prompt: "n8n URL"
+    password: false
+  - name: N8N_API_KEY_FILE
+    description: "File holding the agent user's API key (relative to the profile folder). Preferred over N8N_API_KEY."
+    prompt: "API key file"
+    password: false
+  - name: N8N_API_KEY
+    description: "The agent user's API key. Use N8N_API_KEY_FILE instead where possible."
+    prompt: "API key"
+    password: true
+    secret: true
+  - name: N8N_TAGS
+    description: "Only workflows carrying one of these tags (comma-separated) may be read. Empty: all its user can see."
+    prompt: "Readable workflow tags"
+    password: false
+  - name: N8N_WRITE_TAGS
+    description: "Workflows with one of these tags may be changed, published or run. Default: N8N_TAGS."
+    prompt: "Writable workflow tags"
+    password: false
+  - name: N8N_CREATE_TAG
+    description: "Tag stamped on workflows the agent creates. Default: the first of N8N_WRITE_TAGS."
+    prompt: "Tag for new workflows"
+    password: false
+  - name: N8N_TOOLS
+    description: "Agent tools: all (default) | read | off."
+    prompt: "Agent tools (all/read/off)"
+    password: false
+  - name: N8N_ALLOW_PUBLISH
+    description: "Allow publishing and unpublishing workflows (default false)."
+    prompt: "Allow publishing? (true/false)"
+    password: false
+  - name: N8N_ALLOW_RUN
+    description: "Allow running workflows, calling their webhooks, retrying and stopping executions (default false)."
+    prompt: "Allow running? (true/false)"
+    password: false
+  - name: N8N_WEBHOOK_URL
+    description: "Base URL of n8n's webhooks when it differs from N8N_URL (n8n's WEBHOOK_URL)."
+    prompt: "Webhook base URL"
+    password: false
+  - name: N8N_MAX_CHARS
+    description: "Most characters of execution data or a webhook response returned at once (default 30000)."
+    prompt: "Max characters"
+    password: false
+  - name: N8N_TIMEOUT
+    description: "Seconds per API call (default 30)."
+    prompt: "Timeout"
+    password: false
+  - name: N8N_CA_FILE
+    description: "Extra CA certificates (PEM) for a server with a private CA."
+    prompt: "CA file"
+    password: false
+  - name: N8N_ALLOW_HTTP
+    description: "Allow a plain-http N8N_URL that is not localhost (default false)."
+    prompt: "Allow plain http? (true/false)"
+    password: false
+  - name: N8N_AUDIT_LOG
+    description: "Where writes, publishes and runs are logged (default n8n/audit.log in the profile folder; off disables)."
+    prompt: "Audit log"
+    password: false
