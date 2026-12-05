@@ -59,7 +59,7 @@ Never type a secret into a node: use an n8n credential (you can select one that
 exists by its id and name; you cannot create or read credentials).
 
 Building a new non-trivial workflow is engineering work: if you can delegate to
-a coding agent, do (it has `n8n-cli` and its own skill). Small edits and simple
+a coding agent, do (it has the `hermes n8n` commands and its own skill). Small edits and simple
 workflows you can do here with `n8n_create_workflow` — it creates the workflow
 **unpublished**, and refuses a second workflow with the same name.
 

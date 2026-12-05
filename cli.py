@@ -1,10 +1,12 @@
-"""``n8n-cli``: the n8n account of the active Hermes profile, from a shell.
+"""``hermes n8n …``: this profile's n8n account, from a shell.
 
-For the agent's terminal and the coding sub-agents it starts (Claude Code,
-Codex, …), which is where non-trivial workflows get written. The account is
-the one ``$HERMES_HOME`` belongs to; the key is read from that profile's
-settings and never appears on a command line, in output or in errors. Workflow
-JSON goes in and out through files.
+For the operator (``setup``, ``status``) and for the agent's terminal and the
+coding sub-agents it starts (Claude Code, Codex, …), which is where non-trivial
+workflows get written. It runs inside Hermes, so the account is the one of the
+profile it runs under (``hermes -p <profile> n8n …``, or the profile whose
+terminal runs it), read the same way as the tools read it. The key never appears
+on a command line, in output or in errors. Workflow JSON goes in and out through
+files.
 
 Exit codes: 0 ok · 1 n8n/API error · 2 usage · 3 the workflow changed since you
 read it · 4 not allowed by this agent's settings · 5 not configured.
@@ -12,7 +14,9 @@ read it · 4 not allowed by this agent's settings · 5 not configured.
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -22,6 +26,10 @@ from .client import VERSION, N8nError
 from .ops import IF_EXISTS, ConflictError, N8n, PolicyError
 
 EXIT_ERROR, EXIT_USAGE, EXIT_CONFLICT, EXIT_POLICY, EXIT_CONFIG = 1, 2, 3, 4, 5
+PLUGIN_DIR = Path(__file__).resolve().parent
+SUBAGENT_SKILL_DIR = PLUGIN_DIR / "subagent-skills" / "n8n"
+SUBAGENT_SKILL_NAME = "n8n-workflows"
+_MARKER = "source: hermes-n8n"
 
 
 def _emit(data: Any) -> None:
@@ -37,13 +45,19 @@ def _read_json(path: str) -> Any:
         raise PolicyError(f"{path}: not valid JSON ({exc})") from None
 
 
-def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
-        prog="n8n-cli",
-        description="n8n for this Hermes profile (the account of $HERMES_HOME).",
-        epilog="Exit codes: 0 ok, 1 error, 2 usage, 3 changed since read, 4 not allowed, 5 not configured.",
-    )
-    sub = p.add_subparsers(dest="cmd", required=True)
+def build_parser(p: Optional[argparse.ArgumentParser] = None) -> argparse.ArgumentParser:
+    """The ``hermes n8n`` command tree (on ``p``, or a standalone parser for tests)."""
+    p = p or argparse.ArgumentParser(prog="hermes n8n")
+    p.description = "n8n for this Hermes profile. Use `hermes -p <profile> n8n …` for another profile."
+    p.epilog = "Exit codes: 0 ok, 1 error, 2 usage, 3 changed since read, 4 not allowed, 5 not configured."
+    sub = p.add_subparsers(dest="n8n_command")
+
+    sub.add_parser("setup", help="configure this profile's n8n account (asks for the URL, key and tags)")
+    s = sub.add_parser("install-subagent-skill",
+                       help="copy the sub-agent skill (these commands) for Claude Code / Codex")
+    s.add_argument("--dest", action="append", help="skills folder (repeatable; default ~/.claude/skills)")
+    s.add_argument("--force", action="store_true",
+                   help="replace an n8n-workflows skill this plugin did not install")
 
     s = sub.add_parser("status", help="account, server, tags, switches and warnings; tests the key")
     s.add_argument("--json", action="store_true")
@@ -68,12 +82,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("id")
     s.add_argument("--file", required=True, help="workflow JSON ('-' = stdin)")
     s.add_argument("--base-version", help="the version_id you read (default: the file's version_id)")
-    s.add_argument("--publish", action="store_true", help="also put it live (needs N8N_ALLOW_PUBLISH)")
+    s.add_argument("--publish", action="store_true", help="also put it live (needs allow_publish)")
 
-    s = sub.add_parser("publish", help="publish a workflow (needs N8N_ALLOW_PUBLISH)")
+    s = sub.add_parser("publish", help="publish a workflow (needs allow_publish)")
     s.add_argument("id")
     s.add_argument("--version", help="a specific version id")
-    s = sub.add_parser("unpublish", help="unpublish a workflow (needs N8N_ALLOW_PUBLISH)")
+    s = sub.add_parser("unpublish", help="unpublish a workflow (needs allow_publish)")
     s.add_argument("id")
     s = sub.add_parser("archive", help="archive an unpublished workflow")
     s.add_argument("id")
@@ -87,47 +101,67 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("id")
     s.add_argument("--data", action="store_true", help="include node output items (masked, capped)")
 
-    s = sub.add_parser("run", help="run a workflow from its manual trigger (needs N8N_ALLOW_RUN)")
+    s = sub.add_parser("run", help="run a workflow from its manual trigger (needs allow_run)")
     s.add_argument("id")
     s.add_argument("--node", help="the end node to run up to")
     s.add_argument("--wait", type=int, default=0, help="seconds to wait for the result (max 120)")
 
-    s = sub.add_parser("webhook", help="call a published workflow's webhook (needs N8N_ALLOW_RUN)")
+    s = sub.add_parser("webhook", help="call a published workflow's webhook (needs allow_run)")
     s.add_argument("id")
     s.add_argument("--payload-file", help="JSON payload ('-' = stdin)")
     s.add_argument("--node", help="which webhook node, if there are several")
 
-    s = sub.add_parser("retry", help="retry an execution (needs N8N_ALLOW_RUN)")
+    s = sub.add_parser("retry", help="retry an execution (needs allow_run)")
     s.add_argument("id")
     s.add_argument("--latest", action="store_true", help="use the current saved workflow")
-    s = sub.add_parser("stop", help="stop an execution (needs N8N_ALLOW_RUN)")
+    s = sub.add_parser("stop", help="stop an execution (needs allow_run)")
     s.add_argument("id")
     return p
 
 
-def run(argv: Optional[List[str]] = None) -> int:
-    args = build_parser().parse_args(argv)
-    if args.cmd == "version":
+def run_args(args: argparse.Namespace) -> int:
+    cmd = getattr(args, "n8n_command", None) or "status"
+    args.cmd = cmd
+    if not hasattr(args, "json"):
+        args.json = False
+    if cmd == "version":
         print(VERSION)
         return 0
+    if cmd == "setup":
+        return cmd_setup()
+    if cmd == "install-subagent-skill":
+        dests = [Path(d) for d in (args.dest or [str(Path.home() / ".claude" / "skills")])]
+        return cmd_install_subagent_skill(dests, force=args.force)
     try:
         o = N8n(account.require(), via="cli")
         return _dispatch(o, args)
     except account.ConfigError as exc:
-        print(f"n8n-cli: {exc}", file=sys.stderr)
+        print(f"hermes n8n: {exc}", file=sys.stderr)
         return EXIT_CONFIG
     except PolicyError as exc:
-        print(f"n8n-cli: not allowed: {exc}", file=sys.stderr)
+        print(f"hermes n8n: not allowed: {exc}", file=sys.stderr)
         return EXIT_POLICY
     except ConflictError as exc:
-        print(f"n8n-cli: {exc}", file=sys.stderr)
+        print(f"hermes n8n: {exc}", file=sys.stderr)
         return EXIT_CONFLICT
     except N8nError as exc:
-        print(f"n8n-cli: {exc}", file=sys.stderr)
+        print(f"hermes n8n: {exc}", file=sys.stderr)
         return EXIT_ERROR
     except OSError as exc:
-        print(f"n8n-cli: {exc}", file=sys.stderr)
+        print(f"hermes n8n: {exc}", file=sys.stderr)
         return EXIT_ERROR
+
+
+def run(argv: Optional[List[str]] = None) -> int:
+    """Parse and run (tests)."""
+    return run_args(build_parser().parse_args(argv))
+
+
+def handle(args: argparse.Namespace) -> None:
+    """``hermes n8n`` entry point. Hermes ignores a command's return value, so exit with it."""
+    rc = run_args(args)
+    if rc:
+        sys.exit(rc)
 
 
 def _workflow_fields(data: Any) -> Dict[str, Any]:
@@ -189,5 +223,66 @@ def _dispatch(o: N8n, a: argparse.Namespace) -> int:
     return 0
 
 
-def main() -> None:
-    sys.exit(run())
+# --------------------------------------------------------------------------- #
+# setup
+# --------------------------------------------------------------------------- #
+def _save_secret(name: str, value: str) -> bool:
+    """Store a secret in the active profile's .env with Hermes' own writer."""
+    try:
+        from hermes_cli.config import save_env_value
+    except Exception:
+        return False
+    try:
+        save_env_value(name, value)
+        return True
+    except Exception as exc:
+        print(f"could not save {name}: {exc}", file=sys.stderr)
+        return False
+
+
+def cmd_setup() -> int:
+    ctx = account._CTX
+    if ctx is None or not callable(getattr(ctx, "set_config", None)):
+        print("hermes n8n setup must run inside Hermes (`hermes [-p <profile>] n8n setup`).", file=sys.stderr)
+        return EXIT_CONFIG
+    print(f"n8n account for the Hermes profile '{account.profile_name()}'")
+    print("Use an n8n MEMBER user made for this agent (not an owner or admin), and an API key with only")
+    print("the scopes it needs (n8n: Settings -> n8n API -> Create an API key; `hermes n8n status` lists")
+    print("them after setup).\n")
+    url = input("n8n URL (e.g. https://n8n.example.com): ").strip().rstrip("/")
+    if not url.startswith(("https://", "http://")):
+        print("The URL must start with https://", file=sys.stderr)
+        return EXIT_USAGE
+    key = getpass.getpass("API key (input hidden; empty keeps the current one): ").strip()
+    tags = input("Only workflows with one of these tags (comma-separated; empty = all its user can see): ").strip()
+    ctx.set_config("url", url)
+    ctx.set_config("tags", tags)
+    if key and not _save_secret(account.SECRET_ENV, key):
+        print(f"\nSet {account.SECRET_ENV} in this profile's .env yourself (or in the Desktop app's plugin "
+              "settings); it was not saved.", file=sys.stderr)
+        return EXIT_CONFIG
+    if not key and not account.get_secret(account.SECRET_ENV):
+        print(f"No API key yet: set {account.SECRET_ENV} before using the plugin.", file=sys.stderr)
+        return EXIT_CONFIG
+    print("\nSaved: settings in plugins.entries.n8n.settings, the key as N8N_API_KEY in this profile's .env.")
+    print("Publishing and running stay off until you turn them on:")
+    print("  hermes config set plugins.entries.n8n.settings.allow_publish true")
+    print("  hermes config set plugins.entries.n8n.settings.allow_run true")
+    print("Testing...\n")
+    return run(["status"])
+
+
+def cmd_install_subagent_skill(dests: List[Path], force: bool = False) -> int:
+    for dest in dests:
+        target = dest.expanduser() / SUBAGENT_SKILL_NAME
+        if target.exists():
+            skill = target / "SKILL.md"
+            ours = skill.exists() and _MARKER in skill.read_text(encoding="utf-8", errors="replace")
+            if not ours and not force:
+                print(f"{target} exists and was not installed by this plugin; leaving it alone "
+                      "(re-run with --force to replace it)", file=sys.stderr)
+                return EXIT_ERROR
+            shutil.rmtree(target)
+        shutil.copytree(SUBAGENT_SKILL_DIR, target)
+        print(f"installed {target}")
+    return 0

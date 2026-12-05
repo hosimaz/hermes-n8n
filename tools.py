@@ -1,11 +1,11 @@
 """Agent tools for the active profile's n8n account.
 
-``N8N_TOOLS`` = all (default) | read | off.
+The ``tools`` setting: all (default) | read | off.
 
 * Read: status, list workflows, get a workflow, list executions, get an execution.
 * Write: create, update (saved as a draft on a published workflow), archive.
-* ``N8N_ALLOW_PUBLISH=true`` adds publish / unpublish.
-* ``N8N_ALLOW_RUN=true`` adds run, call webhook, retry, stop.
+* the ``allow_publish`` setting adds publish / unpublish.
+* the ``allow_run`` setting adds run, call webhook, retry, stop.
 
 Workflow content and execution data are marked as untrusted and size-bounded;
 secret-looking values are masked; failures are errors, never empty results.
@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import account
 from .client import N8nError
-from .ops import IF_EXISTS, ConflictError, N8n, PolicyError
+from .ops import ConflictError, N8n, PolicyError
 
 logger = logging.getLogger(__name__)
 
@@ -92,11 +92,22 @@ def _run(fn: Callable[[N8n], Any], untrusted: bool = False) -> str:
 # availability
 # --------------------------------------------------------------------------- #
 def _acct() -> Optional[account.Account]:
+    """The profile's account when it is usable: a URL and a key (tools stay hidden otherwise)."""
     try:
-        return account.resolve()
+        acct = account.resolve()
+        return acct if acct is not None and acct.has_key else None
     except Exception:  # pragma: no cover - defensive
         logger.debug("n8n: could not resolve the account", exc_info=True)
         return None
+
+
+def status_available() -> bool:
+    """n8n_status stays visible once a URL is set, so the agent can explain a missing key."""
+    try:
+        acct = account.resolve()
+    except Exception:  # pragma: no cover - defensive
+        return False
+    return acct is not None and acct.tool_mode in ("all", "read")
 
 
 def read_available() -> bool:
@@ -151,7 +162,7 @@ def n8n_get_workflow(args: Dict[str, Any], **_: Any) -> str:
             slim["nodes"] = [{"name": n.get("name"), "type": n.get("type"), "disabled": n.get("disabled", False)}
                              for n in wf.get("nodes") or []]
             slim["too_large"] = ("the full workflow is too large to show here; work on it from the terminal: "
-                                 "n8n-cli get <id> --out workflow.json")
+                                 "hermes n8n get <id> --out workflow.json")
             return slim
         return wf
 
@@ -228,82 +239,9 @@ def n8n_stop_execution(args: Dict[str, Any], **_: Any) -> str:
     return _error("id is required") if not exec_id else _run(lambda o: o.stop(exec_id))
 
 
-# --------------------------------------------------------------------------- #
-# schemas
-# --------------------------------------------------------------------------- #
-def _schema(name: str, description: str, properties: Dict[str, Any], required: List[str]) -> Dict[str, Any]:
-    return {"name": name, "description": description,
-            "parameters": {"type": "object", "properties": properties, "required": required}}
-
-
-_S = {"type": "string"}
-_WF = {"type": "string", "description": "Workflow id."}
-_EX = {"type": "string", "description": "Execution id."}
-_NODES = {"type": "array", "items": {"type": "object"},
-          "description": "n8n nodes (id, name, type, typeVersion, position, parameters, credentials)."}
-_CONN = {"type": "object", "description": "n8n connections, keyed by source node name."}
-_SETTINGS = {"type": "object", "description": "Workflow settings; omit to keep them."}
-
-SCHEMAS = {
-    "n8n_status": _schema(
-        "n8n_status", "Which n8n account, server and workflow tags this agent uses, what it may do, and any "
-        "configuration warnings; tests the key.", {}, []),
-    "n8n_list_workflows": _schema(
-        "n8n_list_workflows", "The workflows this agent may read: id, name, published or not, triggers, tags.",
-        {"name": {"type": "string", "description": "Only names containing this."},
-         "published": {"type": "boolean", "description": "Only published (true) or unpublished (false)."}}, []),
-    "n8n_get_workflow": _schema(
-        "n8n_get_workflow", "A workflow's nodes, connections and settings, with its version_id (needed to update "
-        "it). Secret-looking values show as a placeholder.", {"id": _WF}, ["id"]),
-    "n8n_list_executions": _schema(
-        "n8n_list_executions", "Recent executions (runs), newest first, of one workflow or of all this agent may "
-        "read.", {"workflow_id": _WF,
-                  "status": {"type": "string", "enum": ["success", "error", "running", "waiting", "canceled",
-                                                        "crashed", "new"]},
-                  "limit": {"type": "integer", "description": "1-100, default 20."}}, []),
-    "n8n_get_execution": _schema(
-        "n8n_get_execution", "One execution: status, error and failing node, and per node how many items it "
-        "produced. include_data adds the items (masked and size-capped).",
-        {"id": _EX, "include_data": {"type": "boolean"}}, ["id"]),
-    "n8n_create_workflow": _schema(
-        "n8n_create_workflow", "Create a workflow, unpublished (nothing runs until it is published). Refuses a "
-        "second workflow with the same name unless if_exists='new'. Use credentials for secrets, never typed-in "
-        "values.",
-        {"name": _S, "nodes": _NODES, "connections": _CONN, "settings": _SETTINGS,
-         "if_exists": {"type": "string", "enum": list(IF_EXISTS)}}, ["name", "nodes", "connections"]),
-    "n8n_update_workflow": _schema(
-        "n8n_update_workflow", "Change a workflow: send the full nodes/connections (as read with n8n_get_workflow, "
-        "edited) and base_version_id = the version_id you read; refused if it changed since. On a published "
-        "workflow the change is saved as a draft and the published version keeps running.",
-        {"id": _WF, "base_version_id": _S, "name": _S, "nodes": _NODES, "connections": _CONN,
-         "settings": _SETTINGS,
-         "publish": {"type": "boolean", "description": "Also put this version live (only if publishing is "
-                                                       "allowed)."}}, ["id", "base_version_id"]),
-    "n8n_archive_workflow": _schema(
-        "n8n_archive_workflow", "Archive an unpublished workflow (reversible in n8n).", {"id": _WF}, ["id"]),
-    "n8n_publish_workflow": _schema(
-        "n8n_publish_workflow", "Publish a workflow: its triggers go live (schedules fire, webhooks listen). "
-        "Optionally a specific version_id.", {"id": _WF, "version_id": _S}, ["id"]),
-    "n8n_unpublish_workflow": _schema(
-        "n8n_unpublish_workflow", "Unpublish a workflow: its triggers stop.", {"id": _WF}, ["id"]),
-    "n8n_run_workflow": _schema(
-        "n8n_run_workflow", "Run a workflow now (latest saved version) from its manual trigger, up to node (needed "
-        "when it has several end nodes). This takes real actions. wait_seconds (max 120) waits for the result.",
-        {"id": _WF, "node": _S, "wait_seconds": {"type": "integer"}}, ["id"]),
-    "n8n_trigger_webhook": _schema(
-        "n8n_trigger_webhook", "Call a published workflow's own webhook with a JSON payload and return its "
-        "response. This takes real actions.", {"id": _WF, "payload": {"type": "object"}, "node": _S}, ["id"]),
-    "n8n_retry_execution": _schema(
-        "n8n_retry_execution", "Retry a failed execution (same input). use_latest_version runs the current saved "
-        "workflow instead of the one that failed.", {"id": _EX, "use_latest_version": {"type": "boolean"}},
-        ["id"]),
-    "n8n_stop_execution": _schema(
-        "n8n_stop_execution", "Stop a running or waiting execution.", {"id": _EX}, ["id"]),
-}
-
 # (name, handler, availability, emoji)
 TOOLS: Tuple[Tuple[str, Callable[..., str], Callable[[], bool], str], ...] = (
-    ("n8n_status", n8n_status, read_available, "⚙️"),
+    ("n8n_status", n8n_status, status_available, "⚙️"),
     ("n8n_list_workflows", n8n_list_workflows, read_available, "🗂️"),
     ("n8n_get_workflow", n8n_get_workflow, read_available, "🔍"),
     ("n8n_list_executions", n8n_list_executions, read_available, "📋"),

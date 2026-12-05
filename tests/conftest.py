@@ -380,8 +380,52 @@ def no_backoff(monkeypatch):
     yield
 
 
+class FakeHermes:
+    """Stands in for Hermes: per-profile settings (config.yaml ``plugins.entries.n8n.settings``),
+    per-profile secrets (``.env``), plugin data folders, and which profile is being served."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.settings = {}
+        self.secrets = {}
+        self.active = "default"
+
+    @property
+    def profile_name(self):
+        return self.active
+
+    def home(self, name):
+        return self.root / ".hermes" if name == "default" else self.root / ".hermes" / "profiles" / name
+
+    def get_config(self, key, default=None):
+        return self.settings.get(self.active, {}).get(key, default)
+
+    def set_config(self, key, value):
+        self.settings.setdefault(self.active, {})[key] = value
+
+    def get_secret(self, name):
+        return self.secrets.get(self.active, {}).get(name)
+
+    def data_dir(self):
+        path = self.home(self.active) / "plugin-data" / "n8n"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+
+def hermes() -> FakeHermes:
+    """The FakeHermes bound to the plugin for the running test."""
+    from hermes_n8n import account
+
+    return account._CTX
+
+
+def _profile(home: Path) -> str:
+    return "default" if home.name == ".hermes" else home.name
+
+
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch, tmp_path):
+    """A fresh FakeHermes bound to the plugin; no N8N_* or session variables around."""
     for key in list(os.environ):
         if key.startswith("N8N_") or key == "HERMES_HOME" or key.startswith("HERMES_SESSION_"):
             monkeypatch.delenv(key, raising=False)
@@ -389,24 +433,36 @@ def clean_env(monkeypatch, tmp_path):
     (home / ".hermes").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    from hermes_n8n import profile_env
+    from hermes_n8n import account
 
-    profile_env.invalidate_cache()
+    fake_hermes = FakeHermes(home)
+    account.bind(fake_hermes)
+    monkeypatch.setattr(account, "get_secret", lambda name: account._CTX.get_secret(name))
+    monkeypatch.setattr(account, "data_dir", lambda: account._CTX.data_dir())
     yield home
-    profile_env.invalidate_cache()
+    account.bind(None)
+
+
+def settings_from(extra: str) -> dict:
+    """``N8N_ALLOW_RUN=true`` style lines (the old .env names) as plugin settings."""
+    out = {}
+    for line in extra.splitlines():
+        if "=" in line:
+            k, _, v = line.partition("=")
+            out[k.strip()[len("N8N_"):].lower()] = v.strip()
+    return out
 
 
 def make_profile(home: Path, url: str, key: str, extra: str = "") -> Path:
-    (home / "n8n").mkdir(parents=True, exist_ok=True)
-    kf = home / "n8n" / "api-key"
-    kf.write_text(key + "\n")
-    kf.chmod(0o600)
-    (home / ".env").write_text(f"N8N_URL={url}\nN8N_API_KEY_FILE=n8n/api-key\n" + extra)
+    """Configure the profile whose home is ``home`` (its name is the folder name)."""
+    name = _profile(home)
+    home.mkdir(parents=True, exist_ok=True)
+    hermes().settings[name] = {"url": url, **settings_from(extra)}
+    if key:
+        hermes().secrets[name] = {"N8N_API_KEY": key}
     return home
 
 
 def use(monkeypatch, home: Path):
-    from hermes_n8n import profile_env
-
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    profile_env.invalidate_cache()
+    """Serve the profile whose home is ``home``."""
+    hermes().active = _profile(home)

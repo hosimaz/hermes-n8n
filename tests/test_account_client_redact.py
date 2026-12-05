@@ -11,39 +11,17 @@ from hermes_n8n.client import N8nClient, N8nError
 
 
 # --------------------------------------------------------------------------- account
-def test_named_profile_never_uses_the_gateways_environment(monkeypatch, clean_env):
-    monkeypatch.setenv("N8N_URL", "https://n8n.example.com")
-    monkeypatch.setenv("N8N_API_KEY", "ambient-key-xxxxxxxx")
-    named = clean_env / ".hermes" / "profiles" / "ops"
-    named.mkdir(parents=True)
-    use(monkeypatch, named)
+def test_unconfigured_profile(monkeypatch, clean_env):
+    use(monkeypatch, clean_env / ".hermes" / "profiles" / "ops")
     assert account.resolve() is None
-    with pytest.raises(account.ConfigError, match="not configured"):
+    with pytest.raises(account.ConfigError, match="not configured for the Hermes profile 'ops'"):
         account.require()
 
 
-def test_default_profile_may_use_the_environment(monkeypatch, clean_env):
-    monkeypatch.setenv("N8N_URL", "https://n8n.example.com")
-    monkeypatch.setenv("N8N_API_KEY", "ambient-key-xxxxxxxx")
-    acct = account.require()
-    assert acct.source == "process environment" and acct.api_key() == "ambient-key-xxxxxxxx"
-    assert acct.key_storage == "value"
-
-
-def test_profile_env_file_wins_and_is_not_mixed(monkeypatch, clean_env):
-    monkeypatch.setenv("N8N_TAGS", "from-env")
-    home = make_profile(clean_env / ".hermes" / "profiles" / "a", "https://a.example.com", "key-aaaaaaaa")
-    use(monkeypatch, home)
-    acct = account.require()
-    assert acct.url == "https://a.example.com" and acct.read_tags == [] and acct.api_key() == "key-aaaaaaaa"
-
-
-def test_key_file_must_be_private(monkeypatch, clean_env):
-    home = make_profile(clean_env / ".hermes" / "profiles" / "a", "https://a.example.com", "key-aaaaaaaa")
-    (home / "n8n" / "api-key").chmod(0o644)
-    use(monkeypatch, home)
-    with pytest.raises(account.ConfigError, match="chmod 600"):
-        account.require().api_key()
+def test_outside_hermes_there_is_no_secret(monkeypatch):
+    monkeypatch.undo()  # the real lookup: with no Hermes importable it finds nothing, never os.environ
+    monkeypatch.setenv("N8N_API_KEY", "ambient-key")
+    assert account.get_secret("N8N_API_KEY") is None
 
 
 @pytest.mark.parametrize("extra,ok", [
@@ -59,20 +37,25 @@ def test_plain_http_is_refused_except_locally(monkeypatch, clean_env, extra, ok)
     else:
         with pytest.raises(account.ConfigError, match="plain http"):
             account.require()
-    home2 = make_profile(clean_env / ".hermes" / "profiles" / "b", "http://n8n.internal", "k" * 10)
-    use(monkeypatch, home2)
+    use(monkeypatch, make_profile(clean_env / ".hermes" / "profiles" / "b", "http://n8n.internal", "k" * 10))
     with pytest.raises(account.ConfigError):
         account.require()
-    home3 = make_profile(clean_env / ".hermes" / "profiles" / "c", "http://127.0.0.1:5678", "k" * 10)
-    use(monkeypatch, home3)
+    use(monkeypatch, make_profile(clean_env / ".hermes" / "profiles" / "c", "http://127.0.0.1:5678", "k" * 10))
     account.require()
+
+
+def test_ca_file_must_be_absolute(monkeypatch, clean_env):
+    use(monkeypatch, make_profile(clean_env / ".hermes" / "profiles" / "a", "https://a.example.com", "k" * 10,
+                                  "N8N_CA_FILE=certs/ca.pem\n"))
+    with pytest.raises(account.ConfigError, match="absolute"):
+        account.require()
 
 
 def test_create_tag_must_be_writable(monkeypatch, clean_env):
     home = make_profile(clean_env / ".hermes" / "profiles" / "a", "https://a.example.com", "k" * 10,
                         "N8N_TAGS=agent\nN8N_CREATE_TAG=other\n")
     use(monkeypatch, home)
-    with pytest.raises(account.ConfigError, match="N8N_CREATE_TAG"):
+    with pytest.raises(account.ConfigError, match="create_tag"):
         account.require()
 
 
@@ -83,10 +66,12 @@ def test_tag_defaults(monkeypatch, clean_env):
     acct = account.require()
     assert acct.write_tags == ["agent", "reports"] and acct.create_tag == "agent"
     assert not acct.allow_publish and not acct.allow_run
+    assert acct.audit_path == home / "plugin-data" / "n8n" / "audit.log"
 
 
 def test_env_scrub_covers_the_key():
     assert "N8N_API_KEY" in env_scrub.SECRET_ENV_KEYS
+    assert "_ALWAYS_STRIP_FOLDED" in env_scrub._SETS
 
 
 # --------------------------------------------------------------------------- client

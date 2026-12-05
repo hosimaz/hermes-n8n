@@ -6,14 +6,21 @@ Thanks for helping. Bug reports, fixes and well-scoped features are welcome.
 
 - For anything larger than a small fix, open an issue first so we can agree on
   the approach.
-- **Zero core edits.** The plugin talks to Hermes only through the plugin API
-  (`ctx.register_tool`, `ctx.register_skill`, `ctx.register_cli_command`).
+- **Zero core edits, documented routes only.** The plugin talks to Hermes through
+  the plugin API (`ctx.register_tool`, `ctx.register_skill`,
+  `ctx.register_cli_command`, `ctx.get_config`/`ctx.set_config`), reads its key
+  with `agent.secret_scope.get_secret` and keeps data in `plugin_data_dir()`. It
+  never reads `.env` or other credential files itself. The one exception is
+  `env_scrub.py` (see its docstring), which must stay a silent no-op when Hermes
+  changes.
 - **The key and masked secrets stay out of everything.** No tool result, log line, error,
   command-line argument or child environment may carry the API key.
-- **Standard library only.** The plugin runs in Hermes' environment and as
-  `n8n-cli` under any system Python 3.10+; add no dependencies.
-- **One account per profile.** Never read credentials from a source shared by
-  all profiles (process environment for a named profile, per-OS-user config).
+- **Standard library only.** The plugin runs in Hermes' environment; add no
+  dependencies.
+- **One account per profile.** Settings come from `ctx.get_config` and the key
+  from `get_secret`, at call time, so a gateway serving several profiles gives
+  each call the served profile's values. Never cache them across calls, and never
+  read a source shared by all profiles.
 
 ## Running the tests
 
@@ -21,6 +28,14 @@ Thanks for helping. Bug reports, fixes and well-scoped features are welcome.
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
 python -m pytest
+```
+
+Before a release, also run Hermes' own checks against a Hermes install (the same
+ones the plugin catalog runs):
+
+```bash
+hermes plugins validate /path/to/hermes-n8n
+hermes plugins doctor /path/to/hermes-n8n --ci
 ```
 
 The suite never touches the network: `tests/conftest.py` runs a fake n8n that models behaviour verified on real servers (1.x, 2.x, 3.x). When you change how the plugin talks to n8n, check the real behaviour first and update the fake to match.

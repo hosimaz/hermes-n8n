@@ -1,20 +1,21 @@
-"""Two profiles, two accounts: through the tools AND through n8n-cli as a terminal
-child would run it. Plus registration, the manifest and the install commands."""
+"""Profiles, registration, the manifest and `hermes n8n`.
+
+Each profile's settings and key come from Hermes (FakeHermes here): through the
+tools AND through the `hermes n8n` commands, which run inside Hermes too."""
 from __future__ import annotations
 
 import json
-import os
-import subprocess
-import sys
 from pathlib import Path
 
+import conftest
+import pytest
 import yaml
-from conftest import api_key, make_profile, manual_wf, use
+from conftest import make_profile, manual_wf, use
 
-from hermes_n8n import plugin, tools
+import hermes_n8n
+from hermes_n8n import account, cli, tools
 
 ROOT = Path(__file__).resolve().parent.parent
-CLI = ROOT / "bin" / "n8n-cli"
 
 
 def setup_two(fake, clean_env):
@@ -32,10 +33,10 @@ def keys_used(fake):
     return {r[2] for r in fake.requests}
 
 
-def test_tools_use_each_profiles_own_key(fake, monkeypatch, clean_env):
+def test_tools_use_each_profiles_own_account(fake, monkeypatch, clean_env):
     homes = setup_two(fake, clean_env)
     admin = fake.add_user("boss", "boss@example.test", owner=True)
-    monkeypatch.setenv("N8N_URL", fake.url)   # the gateway's ambient account
+    monkeypatch.setenv("N8N_URL", fake.url)  # process environment: never read by the plugin
     monkeypatch.setenv("N8N_API_KEY", admin)
     for name in ("alpha", "beta"):
         home, key = homes[name]
@@ -45,111 +46,172 @@ def test_tools_use_each_profiles_own_key(fake, monkeypatch, clean_env):
         assert [w["name"] for w in out["workflows"]] == [f"{name.capitalize()} flow"]
         assert keys_used(fake) == {key}
 
-    gamma, _ = homes["gamma"]
-    gamma.mkdir(parents=True)
-    use(monkeypatch, gamma)
+    use(monkeypatch, homes["gamma"][0])
     fake.requests.clear()
     out = json.loads(tools.n8n_list_workflows({}))
-    assert out["kind"] == "not_configured" and fake.requests == []
-    assert not tools.read_available()
+    assert out["kind"] == "not_configured" and "'gamma'" in out["error"] and fake.requests == []
+    assert not tools.read_available() and not tools.status_available()
 
 
-def run_cli(home, *args):
-    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(home.parents[2]), "HERMES_HOME": str(home),
-           "N8N_URL": "http://127.0.0.1:1", "N8N_API_KEY": api_key("ambient")}
-    return subprocess.run([sys.executable, str(CLI), *args], env=env, capture_output=True, text=True, timeout=60)
+def test_a_profile_with_a_url_but_no_key(fake, monkeypatch, clean_env):
+    home = make_profile(clean_env / ".hermes" / "profiles" / "half", fake.url, "")
+    use(monkeypatch, home)
+    assert tools.status_available() and not tools.read_available()
+    out = json.loads(tools.n8n_status({}))
+    assert out["kind"] == "not_configured" and "N8N_API_KEY" in out["error"] and "'half'" in out["error"]
 
 
-def test_cli_uses_the_profile_of_hermes_home(fake, clean_env):
+def test_settings_come_typed_or_as_strings(fake, monkeypatch, clean_env):
+    key = fake.add_user("u", "u@example.test")
+    home = make_profile(clean_env / ".hermes" / "profiles" / "t", fake.url, key)
+    use(monkeypatch, home)
+    conftest.hermes().settings["t"].update(allow_run=True, tags=["agent", "reports"], max_chars=50000)
+    acct = account.require()
+    assert acct.allow_run and acct.read_tags == ["agent", "reports"] and acct.max_chars == 50000
+    conftest.hermes().settings["t"].update(allow_run="false", tags="agent")
+    acct = account.require()
+    assert not acct.allow_run and acct.read_tags == ["agent"] and not acct.allow_publish
+
+
+def run_cli(capsys, *args):
+    rc = cli.run(list(args))
+    out = capsys.readouterr()
+    return rc, out.out, out.err
+
+
+def test_cli_uses_the_profile_it_runs_under(fake, monkeypatch, clean_env, capsys):
     homes = setup_two(fake, clean_env)
     for name in ("alpha", "beta"):
         home, key = homes[name]
+        use(monkeypatch, home)
         fake.requests.clear()
-        out = run_cli(home, "workflows")
-        assert out.returncode == 0, out.stderr
-        assert [w["name"] for w in json.loads(out.stdout)] == [f"{name.capitalize()} flow"]
-        assert keys_used(fake) == {key} and key not in out.stdout + out.stderr
-
-    gamma, _ = homes["gamma"]
-    gamma.mkdir(parents=True)
+        rc, out, err = run_cli(capsys, "workflows")
+        assert rc == 0, err
+        assert [w["name"] for w in json.loads(out)] == [f"{name.capitalize()} flow"]
+        assert keys_used(fake) == {key} and key not in out + err
+    use(monkeypatch, homes["gamma"][0])
     fake.requests.clear()
-    out = run_cli(gamma, "workflows")
-    assert out.returncode == 5 and "not configured" in out.stderr and fake.requests == []
+    rc, out, err = run_cli(capsys, "workflows")
+    assert rc == 5 and "not configured" in err and fake.requests == []
 
 
-def test_cli_round_trip(fake, clean_env, tmp_path):
+def test_cli_round_trip(fake, monkeypatch, clean_env, tmp_path, capsys):
     homes = setup_two(fake, clean_env)
     home, _ = homes["alpha"]
+    use(monkeypatch, home)
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "slack")
     src = tmp_path / "new.json"
     src.write_text(json.dumps(manual_wf("CLI flow", secret="x")))
-    made = run_cli(home, "create", "--file", str(src))
-    assert made.returncode == 0, made.stderr
-    wid = json.loads(made.stdout)["id"]
-    assert run_cli(home, "create", "--file", str(src)).returncode == 4      # duplicate
+    rc, out, err = run_cli(capsys, "create", "--file", str(src))
+    assert rc == 0, err
+    wid = json.loads(out)["id"]
+    assert run_cli(capsys, "create", "--file", str(src))[0] == 4  # duplicate
 
     wf_file = tmp_path / "wf.json"
-    got = run_cli(home, "get", wid, "--out", str(wf_file))
-    assert got.returncode == 0 and "nodes" not in json.loads(got.stdout)
+    rc, out, _ = run_cli(capsys, "get", wid, "--out", str(wf_file))
+    assert rc == 0 and "nodes" not in json.loads(out)
     wf = json.loads(wf_file.read_text())
     wf["nodes"][1]["parameters"]["assignments"]["assignments"][0]["value"] = "edited"
     wf_file.write_text(json.dumps(wf))
-    assert run_cli(home, "update", wid, "--file", str(wf_file)).returncode == 0
-    stale = run_cli(home, "update", wid, "--file", str(wf_file))           # same file, old version_id
-    assert stale.returncode == 3
-    assert run_cli(home, "run", wid).returncode == 4                         # running is off
+    assert run_cli(capsys, "update", wid, "--file", str(wf_file))[0] == 0
+    assert run_cli(capsys, "update", wid, "--file", str(wf_file))[0] == 3   # same file, old version_id
+    assert run_cli(capsys, "run", wid)[0] == 4                               # running is off
     empty = tmp_path / "empty.json"
     empty.write_text("")
-    assert run_cli(home, "update", wid, "--file", str(empty)).returncode == 4  # not JSON: refused, nothing saved
+    assert run_cli(capsys, "update", wid, "--file", str(empty))[0] == 4     # not JSON: refused
     assert fake.workflows[wid]["nodes"][1]["parameters"]["assignments"]["assignments"][0]["value"] == "edited"
-    log = (home / "n8n" / "audit.log").read_text().splitlines()
-    assert log and all(json.loads(line)["via"] == "cli" for line in log)
+    log = [json.loads(line) for line in (home / "plugin-data" / "n8n" / "audit.log").read_text().splitlines()]
+    assert log and all(e["via"] == "cli" and e["by"] == {"profile": "alpha", "platform": "slack"} for e in log)
 
 
-def test_register_and_manifest():
-    class Ctx:
-        def __init__(self):
-            self.tools, self.skills, self.cli = {}, {}, {}
+def test_cli_exits_with_its_code(fake, monkeypatch, clean_env):
+    use(monkeypatch, clean_env / ".hermes" / "profiles" / "none")
+    with pytest.raises(SystemExit) as info:
+        cli.handle(cli.build_parser().parse_args(["workflows"]))
+    assert info.value.code == 5
 
-        def register_tool(self, **kw):
-            self.tools[kw["name"]] = kw
 
-        def register_skill(self, name, path, description=""):
-            self.skills[name] = Path(path)
+class Ctx(conftest.FakeHermes):
+    def __init__(self, root):
+        super().__init__(root)
+        self.tools, self.skills, self.cli = {}, {}, {}
 
-        def register_cli_command(self, **kw):
-            self.cli[kw["name"]] = kw
+    def register_tool(self, **kw):
+        self.tools[kw["name"]] = kw
 
-    ctx = Ctx()
-    plugin.register(ctx)
+    def register_skill(self, name, path, description=""):
+        self.skills[name] = Path(path)
+
+    def register_cli_command(self, **kw):
+        self.cli[kw["name"]] = kw
+
+
+def test_register_and_manifest(tmp_path):
+    ctx = Ctx(tmp_path)
+    hermes_n8n.register(ctx)
     manifest = yaml.safe_load((ROOT / "plugin.yaml").read_text())
     assert manifest["name"] == "n8n" and manifest["kind"] == "standalone"
+    assert manifest["manifest_version"] == 2 and manifest["requires_hermes"].startswith(">=")
     assert sorted(manifest["provides_tools"]) == sorted(ctx.tools)
+    assert manifest["config_schema"] == account.SETTINGS
     assert all(kw["toolset"] == "n8n" and kw["schema"]["name"] == n for n, kw in ctx.tools.items())
     assert ctx.skills["n8n"].is_file() and "n8n" in ctx.cli
-    from hermes_n8n import account
-
-    assert {e["name"] for e in manifest["optional_env"]} == set(account.KEYS)
     assert (ROOT / "subagent-skills" / "n8n" / "SKILL.md").read_text().startswith("---\nname: n8n-workflows\n")
+    assert account._CTX is ctx
+    parser = __import__("argparse").ArgumentParser()
+    ctx.cli["n8n"]["setup_fn"](parser)
+    assert parser.parse_args(["get", "12", "--out", "x.json"]).n8n_command == "get"
 
-    class Bare:
-        pass
 
-    plugin.register(Bare())  # an older Hermes without these hooks must not break
+def test_handlers_record_the_session(fake, monkeypatch, clean_env):
+    fake_hermes = conftest.hermes()
+    ctx = Ctx(clean_env)
+    hermes_n8n.register(ctx)
+    account.bind(fake_hermes)
+    key = fake.add_user("u", "u@example.test")
+    use(monkeypatch, make_profile(clean_env / ".hermes" / "profiles" / "ops", fake.url, key))
+    handler = ctx.tools["n8n_create_workflow"]["handler"]
+    out = json.loads(handler({"name": "S", "nodes": manual_wf("S")["nodes"], "connections": {}},
+                             task_id="t", session_id="sess-42"))
+    assert out.get("id"), out
+    entry = json.loads((clean_env / ".hermes" / "profiles" / "ops" / "plugin-data" / "n8n" / "audit.log")
+                       .read_text().splitlines()[-1])
+    assert entry["by"] == {"profile": "ops", "session": "sess-42"}
 
 
-def test_install_cli_and_subagent_skill(tmp_path):
-    assert plugin.cmd_install_cli(tmp_path / "bin") == 0
-    assert (tmp_path / "bin" / "n8n-cli").resolve() == CLI.resolve()
-    assert plugin.cmd_install_subagent_skill([tmp_path / "skills"]) == 0
+def test_setup_saves_settings_and_the_key(fake, monkeypatch, clean_env, capsys):
+    key = fake.add_user("u", "u@example.test")
+    use(monkeypatch, clean_env / ".hermes" / "profiles" / "new")
+    answers = iter([fake.url, "agent"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": key)
+    saved = {}
+
+    def save(name, value):
+        saved[name] = value
+        conftest.hermes().secrets.setdefault("new", {})[name] = value
+        return True
+
+    monkeypatch.setattr(cli, "_save_secret", save)
+    fake.tag("agent")
+    assert cli.cmd_setup() == 0
+    assert conftest.hermes().settings["new"] == {"url": fake.url, "tags": "agent"}
+    assert saved == {"N8N_API_KEY": key}
+    out = capsys.readouterr().out
+    assert key not in out and "allow_publish" in out
+
+
+def test_install_subagent_skill(tmp_path):
+    assert cli.cmd_install_subagent_skill([tmp_path / "skills"]) == 0
     assert (tmp_path / "skills" / "n8n-workflows" / "SKILL.md").is_file()
-    assert plugin.cmd_install_subagent_skill([tmp_path / "skills"]) == 0  # ours: replaced
+    assert cli.cmd_install_subagent_skill([tmp_path / "skills"]) == 0  # ours: replaced
 
 
 def test_install_subagent_skill_leaves_a_foreign_skill_alone(tmp_path):
     other = tmp_path / "skills" / "n8n-workflows"
     other.mkdir(parents=True)
     (other / "SKILL.md").write_text("---\nname: n8n-workflows\n---\nsomeone else's\n")
-    assert plugin.cmd_install_subagent_skill([tmp_path / "skills"]) == 1
+    assert cli.cmd_install_subagent_skill([tmp_path / "skills"]) == 1
     assert "someone else's" in (other / "SKILL.md").read_text()
-    assert plugin.cmd_install_subagent_skill([tmp_path / "skills"], force=True) == 0
+    assert cli.cmd_install_subagent_skill([tmp_path / "skills"], force=True) == 0
     assert "source: hermes-n8n" in (other / "SKILL.md").read_text()

@@ -1,12 +1,19 @@
 name: n8n
 label: n8n
 kind: standalone
-version: 1.0.0
+version: 2.0.0
+manifest_version: 2
+api_version: 1
+requires_hermes: ">=0.22.5"
+license: GPL-3.0-only
+homepage: https://github.com/hosimaz/hermes-n8n
+tags: [n8n, automation, workflows]
 description: >
   n8n automation for Hermes Agent: each profile gets its own n8n account, with
   tools to inspect, edit, publish and run workflows under a tag allowlist,
   draft-only edits, version-checked saves, masked secrets, separate switches for
-  going live and running, an audit log, and n8n-cli for coding sub-agents.
+  going live and running, an audit log, and `hermes n8n` commands for coding
+  sub-agents.
 author: Hossein Mazrooei
 provides_tools:
   - n8n_status
@@ -23,67 +30,21 @@ provides_tools:
   - n8n_trigger_webhook
   - n8n_retry_execution
   - n8n_stop_execution
-# Nothing is required at install time: run `hermes n8n setup` once per
-# profile. All settings are per profile, in that profile's .env.
-optional_env:
-  - name: N8N_URL
-    description: "n8n base URL, e.g. https://n8n.example.com"
-    prompt: "n8n URL"
-    password: false
-  - name: N8N_API_KEY_FILE
-    description: "File holding the agent user's API key (relative to the profile folder). Preferred over N8N_API_KEY."
-    prompt: "API key file"
-    password: false
-  - name: N8N_API_KEY
-    description: "The agent user's API key. Use N8N_API_KEY_FILE instead where possible."
-    prompt: "API key"
-    password: true
-    secret: true
-  - name: N8N_TAGS
-    description: "Only workflows carrying one of these tags (comma-separated) may be read. Empty: all its user can see."
-    prompt: "Readable workflow tags"
-    password: false
-  - name: N8N_WRITE_TAGS
-    description: "Workflows with one of these tags may be changed, published or run. Default: N8N_TAGS."
-    prompt: "Writable workflow tags"
-    password: false
-  - name: N8N_CREATE_TAG
-    description: "Tag stamped on workflows the agent creates. Default: the first of N8N_WRITE_TAGS."
-    prompt: "Tag for new workflows"
-    password: false
-  - name: N8N_TOOLS
-    description: "Agent tools: all (default) | read | off."
-    prompt: "Agent tools (all/read/off)"
-    password: false
-  - name: N8N_ALLOW_PUBLISH
-    description: "Allow publishing and unpublishing workflows (default false)."
-    prompt: "Allow publishing? (true/false)"
-    password: false
-  - name: N8N_ALLOW_RUN
-    description: "Allow running workflows, calling their webhooks, retrying and stopping executions (default false)."
-    prompt: "Allow running? (true/false)"
-    password: false
-  - name: N8N_WEBHOOK_URL
-    description: "Base URL of n8n's webhooks when it differs from N8N_URL (n8n's WEBHOOK_URL)."
-    prompt: "Webhook base URL"
-    password: false
-  - name: N8N_MAX_CHARS
-    description: "Most characters of execution data or a webhook response returned at once (default 30000)."
-    prompt: "Max characters"
-    password: false
-  - name: N8N_TIMEOUT
-    description: "Seconds per API call (default 30)."
-    prompt: "Timeout"
-    password: false
-  - name: N8N_CA_FILE
-    description: "Extra CA certificates (PEM) for a server with a private CA."
-    prompt: "CA file"
-    password: false
-  - name: N8N_ALLOW_HTTP
-    description: "Allow a plain-http N8N_URL that is not localhost (default false)."
-    prompt: "Allow plain http? (true/false)"
-    password: false
-  - name: N8N_AUDIT_LOG
-    description: "Where writes, publishes and runs are logged (default n8n/audit.log in the profile folder; off disables)."
-    prompt: "Audit log"
-    password: false
+# Per profile: settings in that profile's config.yaml (plugins.entries.n8n.settings),
+# the API key as N8N_API_KEY in that profile's .env. `hermes -p <profile> n8n setup`
+# sets both. Nothing is required at install time.
+config_schema:
+  url: {"type": "str", "default": "", "label": "n8n URL", "required": true, "description": "Base URL of the n8n server, e.g. https://n8n.example.com"}
+  tags: {"type": "str", "default": "", "label": "Readable workflow tags", "description": "Only workflows carrying one of these tags (comma-separated) may be read. Empty: every workflow the key's n8n user can see."}
+  write_tags: {"type": "str", "default": "", "label": "Writable workflow tags", "description": "Workflows with one of these tags may be changed, published or run. Empty: the readable tags."}
+  create_tag: {"type": "str", "default": "", "label": "Tag for new workflows", "description": "Tag put on workflows the agent creates. Empty: the first writable tag."}
+  tools: {"type": "str", "default": "all", "choices": ["all", "read", "off"], "label": "Agent tools", "description": "all: read and change; read: read only; off: no tools."}
+  allow_publish: {"type": "bool", "default": false, "label": "Allow publishing", "description": "Let the agent publish and unpublish workflows (make changes live)."}
+  allow_run: {"type": "bool", "default": false, "label": "Allow running", "description": "Let the agent run workflows, call their webhooks, and retry or stop executions."}
+  webhook_url: {"type": "str", "default": "", "label": "Webhook base URL", "description": "n8n's WEBHOOK_URL when it differs from the n8n URL."}
+  max_chars: {"type": "int", "default": 30000, "label": "Max characters", "description": "Most characters of execution data or a webhook response returned at once."}
+  timeout: {"type": "int", "default": 30, "label": "Timeout (seconds)", "description": "Seconds per API call."}
+  ca_file: {"type": "str", "default": "", "label": "CA file", "description": "Absolute path to extra CA certificates (PEM) for a server with a private CA."}
+  allow_http: {"type": "bool", "default": false, "label": "Allow plain http", "description": "Allow a plain-http URL that is not localhost (trusted private networks only)."}
+  audit_log: {"type": "bool", "default": true, "label": "Audit log", "description": "Log every change, publish and run in the profile's plugin-data folder."}
+  api_key: {"type": "secret", "env": "N8N_API_KEY", "label": "API key", "description": "API key of the n8n user made for this agent (a member, not an owner)."}

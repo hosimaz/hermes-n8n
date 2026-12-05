@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, Iterator, List, Optional
 
-VERSION = "1.0.0"
+VERSION = "2.0.0"
 _MAX_RESPONSE = 32 * 1024 * 1024
 _RETRY_STATUS = (429, 502, 503, 504)
 _ATTEMPTS = 4

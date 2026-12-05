@@ -234,7 +234,7 @@ def test_publish_and_unpublish_need_the_switch(env):
     out = call("n8n_unpublish_workflow", id=ids["hook"])
     assert out["published"] is False and out["tags"] == ["agent"]
     assert call("n8n_publish_workflow", id=ids["hook"])["published"] is True
-    log = [json.loads(line) for line in (fake_home(setup) / "n8n" / "audit.log").read_text().splitlines()]
+    log = [json.loads(line) for line in (fake_home(setup) / "plugin-data" / "n8n" / "audit.log").read_text().splitlines()]
     assert [e["action"] for e in log] == ["unpublish", "publish"]
 
 
@@ -331,12 +331,11 @@ def test_retry_and_stop(env):
 # --------------------------------------------------------------------------- status / modes
 def test_status_warnings(fake, monkeypatch, clean_env):
     owner = fake.add_user("boss", "boss@example.test", owner=True)
-    home = clean_env / ".hermes"
-    (home / ".env").write_text(f"N8N_URL={fake.url}\nN8N_API_KEY={owner}\nN8N_TAGS=agent,typo\n")
+    use(monkeypatch, make_profile(clean_env / ".hermes", fake.url, owner, "N8N_TAGS=agent,typo\n"))
     fake.tag("agent")
     st = call("n8n_status")
     text = " ".join(st["warnings"])
-    assert "owner or admin" in text and "N8N_API_KEY_FILE" in text and "typo" in text
+    assert "owner or admin" in text and "typo" in text
     assert "scopes this plugin never uses" in text
     assert st["user"] == "boss@example.test" and owner not in json.dumps(st)
 

@@ -3,6 +3,29 @@
 Versions follow [SemVer](https://semver.org): a new tool or setting is a minor
 version, a fix is a patch.
 
+## 2.0.0
+
+Follows Hermes' standard plugin layout and settings. Needs Hermes v0.22.5 or later.
+
+- **Settings moved** from `N8N_*` lines in the profile's `.env` to the profile's
+  `config.yaml` (`plugins.entries.n8n.settings`, declared as `config_schema` so
+  the Desktop app shows a form). Names lose the prefix: `N8N_TAGS` is `tags`,
+  `N8N_ALLOW_RUN` is `allow_run`, and so on. `N8N_AUDIT_LOG` became the switch
+  `audit_log`; the log is now in the profile's `plugin-data/n8n/audit.log`.
+- **The key** is only the secret `N8N_API_KEY`, read through Hermes
+  (`get_secret`), so vault-backed secret sources work and a multiplexed gateway
+  gives each profile only its own. `N8N_API_KEY_FILE` and the key file are gone.
+- **`n8n-cli` became `hermes n8n …`** (same subcommands and exit codes). It runs
+  inside Hermes as the profile of the terminal that runs it. `install-cli` is gone.
+- The audit log records the profile and the Hermes session instead of reading
+  Hermes internals.
+- Tool schemas live in `schemas.py`; registration in `__init__.py`.
+- The key is also kept from sub-agents that inherit credentials (Hermes v0.22
+  keeps a precomputed copy of its strip list); `n8n_status` warns when the key
+  cannot be kept out of the agent's shell (`plugins.isolation: host`).
+- Upgrade: run `hermes [-p <profile>] n8n setup` once per profile, then remove
+  the old `N8N_*` lines and `n8n/api-key`.
+
 ## 1.0.0
 
 First release.

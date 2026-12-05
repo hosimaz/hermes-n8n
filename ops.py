@@ -5,11 +5,11 @@ Rules:
 * **The n8n user is the outer wall.** The plugin sees only what its API key's
   user sees. Use a dedicated member user (an owner's or admin's key sees and
   can run every workflow and use every credential); ``status`` warns otherwise.
-* **Tag allowlist.** ``N8N_TAGS`` limits which workflows may be read (and their
-  executions); ``N8N_WRITE_TAGS`` (default: the same) which may be changed,
+* **Tag allowlist.** ``tags`` limits which workflows may be read (and their
+  executions); ``write_tags`` (default: the same) which may be changed,
   published or run. A workflow is in scope when it carries one of the tags. A
   workflow addressed by id, and an execution's workflow, are checked too. The
-  plugin never edits tags, except stamping ``N8N_CREATE_TAG`` on workflows it
+  plugin never edits tags, except stamping ``create_tag`` on workflows it
   creates, so the agent cannot move a workflow into its own scope.
 * **Edits are drafts.** Saving a published workflow keeps the published version
   live (n8n 2.x+). On n8n 1.x, where any save goes live at once, editing a
@@ -19,7 +19,7 @@ Rules:
   a change landing in the moment between that check and the save can still be
   overwritten; the window is a single request.
 * **Going live and running are separate switches**, both off by default:
-  ``N8N_ALLOW_PUBLISH`` (publish/unpublish) and ``N8N_ALLOW_RUN`` (run, call a
+  ``allow_publish`` (publish/unpublish) and ``allow_run`` (run, call a
   workflow's webhook, retry, stop).
 * **Secrets stay hidden.** Typed-in secrets in node parameters and secret-looking
   values in execution data are masked (``redact``); masked values are restored
@@ -31,6 +31,7 @@ Rules:
 from __future__ import annotations
 
 import base64
+import contextvars
 import datetime as _dt
 import json
 import os
@@ -39,8 +40,8 @@ import uuid
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote
 
-from . import redact
-from .account import Account, ConfigError
+from . import env_scrub, redact
+from .account import SECRET_ENV, Account, ConfigError, profile_name
 from .client import N8nClient, N8nError, post_webhook
 
 IF_EXISTS = ("error", "new")
@@ -57,7 +58,7 @@ _UNUSED_SCOPES = ("credential:", "user:", "sourceControl:", "communityPackage:",
 
 
 _NO_DRAFTS = ("this n8n server saves changes to a published workflow live immediately (n8n 1.x, or its version "
-              "could not be confirmed). Unpublish it first, or pass publish=true (needs N8N_ALLOW_PUBLISH) to "
+              "could not be confirmed). Unpublish it first, or pass publish=true (needs the allow_publish setting) to "
               "save and go live.")
 
 
@@ -73,28 +74,28 @@ def _now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
 
 
-def requester() -> Dict[str, str]:
-    """Who asked, from Hermes' session context (in-process) or its bridged env (CLI)."""
-    names = ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_USER_NAME", "HERMES_SESSION_USER_ID",
-             "HERMES_SESSION_CHAT_ID", "HERMES_SESSION_PROFILE")
-    out: Dict[str, str] = {}
-    getter = None
-    try:
-        from gateway.session_context import get_session_env  # type: ignore
+_SESSION: contextvars.ContextVar[str] = contextvars.ContextVar("n8n_session", default="")
 
-        getter = get_session_env
-    except Exception:
-        getter = None
-    for name in names:
-        value = ""
-        if getter is not None:
-            try:
-                value = str(getter(name, "") or "")
-            except Exception:
-                value = ""
-        value = value or os.environ.get(name, "")
+
+def set_session(session_id: str) -> contextvars.Token:
+    """The Hermes session a tool call belongs to (tool handlers receive it as ``session_id``)."""
+    return _SESSION.set(session_id or "")
+
+
+def requester() -> Dict[str, str]:
+    """Who asked: the profile and the Hermes session (its transcript names the person).
+
+    From a shell (``hermes n8n …`` run by the agent or a sub-agent) Hermes also exports
+    the session's platform and user to the environment; those are recorded too."""
+    out: Dict[str, str] = {"profile": profile_name()}
+    session = _SESSION.get()
+    if session:
+        out["session"] = session
+    for name in ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_USER_NAME", "HERMES_SESSION_USER_ID",
+                 "HERMES_SESSION_CHAT_ID", "HERMES_SESSION_ID"):
+        value = os.environ.get(name, "")
         if value:
-            out[name.replace("HERMES_SESSION_", "").lower()] = value
+            out[name.replace("HERMES_SESSION_", "").lower() or "session"] = value
     return out
 
 
@@ -162,14 +163,14 @@ class N8n:
     def _check(self, wf: Dict[str, Any], write: bool) -> None:
         if not self._allowed(wf, write):
             tags = self.acct.write_tags if write else self.acct.read_tags
-            setting = "N8N_WRITE_TAGS" if write else "N8N_TAGS"
+            setting = "write_tags" if write else "tags"
             what = "change, publish or run" if write else "read"
             raise PolicyError(f"workflow {wf.get('id')} ({wf.get('name')!r}) does not carry a tag this agent may "
                               f"{what} ({setting}: {', '.join(tags)})")
 
     def _need(self, flag: bool, setting: str, what: str) -> None:
         if not flag:
-            raise PolicyError(f"{what} is turned off for this agent ({setting}=false)")
+            raise PolicyError(f"{what} is turned off for this agent (the n8n plugin's {setting} setting is false)")
 
     def modern(self) -> bool:
         """True on n8n 2.x+ (drafts, /run, /discover). Cached per server."""
@@ -399,7 +400,7 @@ class N8n:
             raise PolicyError(f"the workflow contains {redact.PLACEHOLDER!r}: a new workflow has no hidden values "
                               "to restore. Use n8n credentials for secrets.")
         if self.acct.write_tags and not self.acct.create_tag:
-            raise PolicyError("N8N_CREATE_TAG is not set, so a new workflow would be outside this agent's tags")
+            raise PolicyError("the create_tag setting is empty, so a new workflow would be outside this agent's tags")
         if if_exists == "error":
             for wf in self._visible():
                 if not wf.get("isArchived") and str(wf.get("name") or "").strip().lower() == name.lower():
@@ -443,7 +444,7 @@ class N8n:
             raise PolicyError("base_version_id is required: read the workflow first and pass its version_id, "
                               "so edits made since are never overwritten")
         if publish:
-            self._need(self.acct.allow_publish, "N8N_ALLOW_PUBLISH", "publishing")
+            self._need(self.acct.allow_publish, "allow_publish", "publishing")
         if name is None and nodes is None and connections is None and settings is None:
             raise PolicyError("nothing to change: give name, nodes, connections and/or settings")
         cur = self._workflow(wf_id)
@@ -507,7 +508,7 @@ class N8n:
         return out
 
     def publish(self, wf_id: str, version_id: str = "") -> Dict[str, Any]:
-        self._need(self.acct.allow_publish, "N8N_ALLOW_PUBLISH", "publishing")
+        self._need(self.acct.allow_publish, "allow_publish", "publishing")
         cur = self._workflow(wf_id)
         self._check(cur, write=True)
         if cur.get("isArchived"):
@@ -523,7 +524,7 @@ class N8n:
         return {**self.summary(_after(cur, wf)), "note": "Published: its triggers are live."}
 
     def unpublish(self, wf_id: str) -> Dict[str, Any]:
-        self._need(self.acct.allow_publish, "N8N_ALLOW_PUBLISH", "publishing and unpublishing")
+        self._need(self.acct.allow_publish, "allow_publish", "publishing and unpublishing")
         cur = self._workflow(wf_id)
         self._check(cur, write=True)
         path = f"/workflows/{quote(str(cur.get('id')), safe='')}/deactivate"
@@ -543,7 +544,7 @@ class N8n:
 
     # ------------------------------------------------------------------ running
     def run(self, wf_id: str, node: str = "", wait: int = 0) -> Dict[str, Any]:
-        self._need(self.acct.allow_run, "N8N_ALLOW_RUN", "running workflows")
+        self._need(self.acct.allow_run, "allow_run", "running workflows")
         cur = self._workflow(wf_id)
         self._check(cur, write=True)
         if cur.get("isArchived"):
@@ -596,7 +597,7 @@ class N8n:
             self._sleep(1.0)
 
     def trigger_webhook(self, wf_id: str, payload: Any = None, node: str = "") -> Dict[str, Any]:
-        self._need(self.acct.allow_run, "N8N_ALLOW_RUN", "running workflows")
+        self._need(self.acct.allow_run, "allow_run", "running workflows")
         cur = self._workflow(wf_id)
         self._check(cur, write=True)
         if not is_live(cur):
@@ -649,7 +650,7 @@ class N8n:
         return out
 
     def retry(self, exec_id: str, latest: bool = False) -> Dict[str, Any]:
-        self._need(self.acct.allow_run, "N8N_ALLOW_RUN", "running workflows")
+        self._need(self.acct.allow_run, "allow_run", "running workflows")
         ex = self._execution(exec_id, data=False)
         wf = self._workflow(str(ex.get("workflowId") or ""))
         self._check(wf, write=True)
@@ -667,7 +668,7 @@ class N8n:
         return self._exec_summary(res or {}, {wf.get("id"): wf.get("name")})
 
     def stop(self, exec_id: str) -> Dict[str, Any]:
-        self._need(self.acct.allow_run, "N8N_ALLOW_RUN", "running and stopping workflows")
+        self._need(self.acct.allow_run, "allow_run", "running and stopping workflows")
         ex = self._execution(exec_id, data=False)
         wf = self._workflow(str(ex.get("workflowId") or ""))
         self._check(wf, write=True)
@@ -683,8 +684,9 @@ class N8n:
     # ------------------------------------------------------------------ status
     def status(self) -> Dict[str, Any]:
         acct = self.acct
-        out: Dict[str, Any] = {"server": acct.url, "profile": str(acct.home), "settings_from": acct.source,
-                               "key_storage": acct.key_storage}
+        out: Dict[str, Any] = {"server": acct.url, "profile": acct.profile,
+                               "settings": "plugins.entries.n8n.settings in this profile's config.yaml",
+                               "api_key": f"{SECRET_ENV} (this profile's secrets)"}
         warnings: List[str] = []
         visible = list(self.client.pages("/workflows", limit=100, max_items=_SCAN_MAX))
         out["workflows_visible"] = len(visible)
@@ -733,10 +735,10 @@ class N8n:
         out["running"] = acct.allow_run
         if acct.allow_run:
             out["webhook_base"] = acct.webhook_url
-        if acct.key_storage == "value":
-            warnings.append("the API key is set as a value (N8N_API_KEY); keep it in a file (N8N_API_KEY_FILE, "
-                            "chmod 600) instead -- `hermes n8n setup` does that")
         out["audit_log"] = str(acct.audit_path) if acct.audit_path else "off"
+        if env_scrub.covered() is False:
+            warnings.append(f"{SECRET_ENV} could not be hidden from the agent's shell in this Hermes version or "
+                            "isolation mode: commands the agent runs may see the key")
         if warnings:
             out["warnings"] = warnings
         return out

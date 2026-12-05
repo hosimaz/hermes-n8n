@@ -1,10 +1,10 @@
 # n8n plugin for Hermes Agent
 
-Give your [Hermes](https://github.com/NousResearch/hermes-agent) AI agent its own account on your [n8n](https://n8n.io). The agent can find workflows, work out why a run failed, and change workflows without touching what is live. If you allow it, it can also publish workflows and run them. It hands the same access to the coding agents it starts (Claude Code, Codex) through a small command, `n8n-cli`, which is where bigger workflows get built. Every Hermes profile uses its **own** n8n account, and you decide which workflows each agent may see, change and run.
+Give your [Hermes](https://github.com/NousResearch/hermes-agent) AI agent its own account on your [n8n](https://n8n.io). The agent can find workflows, work out why a run failed, and change workflows without touching what is live. If you allow it, it can also publish workflows and run them. It hands the same access to the coding agents it starts (Claude Code, Codex) through `hermes n8n` commands, which is where bigger workflows get built. Every Hermes profile uses its **own** n8n account, and you decide which workflows each agent may see, change and run.
 
 > A community plugin, not affiliated with Nous Research or n8n.
 
-Tested end to end against n8n **1.80, 1.123, 2.50 and 3.4**, installed and run in Hermes v0.18.2, with the per-profile account resolution checked against Hermes v0.22.5's own profile-scope code. Pure Python standard library: nothing to install.
+Tested end to end against n8n **1.80, 1.123, 2.50 and 3.4**, and run in Hermes v0.22.5 with several profiles, both as separate processes and on one gateway serving them all. Needs Hermes **v0.22.5 or later**. Pure Python standard library: nothing to install.
 
 **Contents**
 
@@ -29,32 +29,32 @@ Tested end to end against n8n **1.80, 1.123, 2.50 and 3.4**, installed and run i
 | `n8n_get_workflow` | Nodes, connections, settings and the `version_id` needed to save. | always |
 | `n8n_list_executions` | Recent runs of one workflow or of all it may read. | always |
 | `n8n_get_execution` | Status, the failing node and its error, items per node; optionally the items. | always |
-| `n8n_create_workflow` | Create a workflow, **unpublished**. Refuses a duplicate name. | `N8N_TOOLS=all` |
-| `n8n_update_workflow` | Save changes, checked against the version read. A **draft** on a published workflow. | `N8N_TOOLS=all` |
-| `n8n_archive_workflow` | Archive an unpublished workflow (reversible). | `N8N_TOOLS=all` |
-| `n8n_publish_workflow` / `n8n_unpublish_workflow` | Put a workflow live, or stop it. | `N8N_ALLOW_PUBLISH=true` |
-| `n8n_run_workflow` | Run a manual-trigger workflow now; can wait for the result. | `N8N_ALLOW_RUN=true` |
-| `n8n_trigger_webhook` | Call a published workflow's own webhook with a payload. | `N8N_ALLOW_RUN=true` |
-| `n8n_retry_execution` / `n8n_stop_execution` | Retry a failed run, stop a running one. | `N8N_ALLOW_RUN=true` |
+| `n8n_create_workflow` | Create a workflow, **unpublished**. Refuses a duplicate name. | `tools: all` |
+| `n8n_update_workflow` | Save changes, checked against the version read. A **draft** on a published workflow. | `tools: all` |
+| `n8n_archive_workflow` | Archive an unpublished workflow (reversible). | `tools: all` |
+| `n8n_publish_workflow` / `n8n_unpublish_workflow` | Put a workflow live, or stop it. | `allow_publish: true` |
+| `n8n_run_workflow` | Run a manual-trigger workflow now; can wait for the result. | `allow_run: true` |
+| `n8n_trigger_webhook` | Call a published workflow's own webhook with a payload. | `allow_run: true` |
+| `n8n_retry_execution` / `n8n_stop_execution` | Retry a failed run, stop a running one. | `allow_run: true` |
 
-**`n8n-cli`**, for the agent's terminal and its coding sub-agents. Workflow JSON goes through files:
+**`hermes n8n` commands**, for the agent's terminal and its coding sub-agents. Workflow JSON goes through files:
 
 ```bash
-n8n-cli workflows --published
-n8n-cli get <id> --out wf.json                 # includes its version_id
-n8n-cli update <id> --file wf.json             # exit 3 if it changed since
-n8n-cli create --file new.json                 # unpublished
-n8n-cli executions --workflow <id> --status error
-n8n-cli execution <execId> --data
+hermes n8n workflows --published
+hermes n8n get <id> --out wf.json              # includes its version_id
+hermes n8n update <id> --file wf.json          # exit 3 if it changed since
+hermes n8n create --file new.json              # unpublished
+hermes n8n executions --workflow <id> --status error
+hermes n8n execution <execId> --data
 ```
 
-It finds the account itself. The API key never appears on a command line or in output.
+They run inside Hermes, as the profile whose terminal runs them, and read the account the same way the tools do. The API key never appears on a command line or in output.
 
 **Two skills**:
 - `skills/n8n` teaches the Hermes agent the tools, and how to diagnose a failure and edit safely.
-- `subagent-skills/n8n` (`n8n-workflows`) teaches coding agents `n8n-cli`.
+- `subagent-skills/n8n` (`n8n-workflows`) teaches coding agents the `hermes n8n` commands.
 
-**A command for you**: `hermes n8n setup | status | install-cli | install-subagent-skill`.
+**Commands for you**: `hermes n8n setup | status | install-subagent-skill`.
 
 ---
 
@@ -96,21 +96,27 @@ hermes plugins install hosimaz/hermes-n8n --enable
 hermes n8n setup
 ```
 
-It asks for the n8n URL, the API key and the tag(s). The key is stored in `~/.hermes/n8n/api-key`, readable only by you. The settings go into `~/.hermes/.env`, and the command tests the connection.
+It asks for the n8n URL, the API key (hidden as you type) and the tag(s), saves them, and tests the connection. Like every Hermes plugin setting, they are stored per profile:
 
-Publishing and running stay **off**. Turn them on per profile when you are ready, in that profile's `.env`:
+- the settings in the profile's `config.yaml`, under `plugins.entries.n8n.settings`;
+- the key as `N8N_API_KEY` in the profile's `.env` (or in a secret source such as Bitwarden or 1Password, see `hermes secrets`).
+
+In the Hermes Desktop app the same settings appear as a form under **Settings → Plugins → n8n**.
+
+Publishing and running stay **off**. Turn them on per profile when you are ready:
 
 ```bash
-N8N_ALLOW_PUBLISH=true     # publish / unpublish
-N8N_ALLOW_RUN=true         # run, call webhooks, retry, stop
+hermes config set plugins.entries.n8n.settings.allow_publish true   # publish / unpublish
+hermes config set plugins.entries.n8n.settings.allow_run true       # run, call webhooks, retry, stop
 ```
 
 ### Step 5. Let coding agents use it (optional)
 
 ```bash
-hermes n8n install-cli                 # n8n-cli into ~/.local/bin
 hermes n8n install-subagent-skill      # the skill into ~/.claude/skills/n8n-workflows
 ```
+
+Nothing else to install: Hermes puts its own `hermes` command on the PATH of every command the agent runs.
 
 For Codex as well: `hermes n8n install-subagent-skill --dest ~/.claude/skills --dest ~/.codex/skills`.
 
@@ -130,11 +136,13 @@ Ask the agent: *"Which n8n workflows can you see, and did any fail today?"*
 
 Every Hermes profile is a separate agent (`~/.hermes` for the default, `~/.hermes/profiles/<name>` for the others). This plugin keeps one n8n account per profile:
 
-- **Own settings:** all `N8N_*` settings come from that profile's own `.env`. Relative paths (`n8n/api-key`) are relative to that profile's folder.
-- **No borrowing:** a named profile without its own `N8N_URL` is "not configured". It never borrows the account the gateway process was started with. Only the default profile may also use the process environment.
+- **Own settings:** the settings come from that profile's `config.yaml` and the key from that profile's secrets, both read through Hermes (`ctx.get_config` and `get_secret`), never from another profile's files.
+- **No borrowing:** a profile without its own `url` setting is "not configured". On a gateway serving several profiles, a profile never sees the key of the profile the gateway was started with: Hermes gives each turn only that profile's secrets.
 - **Right account per request:** in a gateway serving several profiles, each tool call uses the account of the profile it runs for.
-- **Same for sub-agents:** Hermes gives each terminal command the served profile's `HERMES_HOME`, so `n8n-cli` and the coding agents started from that terminal act as the right account.
-- **Separate switches and logs:** each profile has its own tags, publish and run switches, and audit log.
+- **Same for sub-agents:** each terminal command runs as the served profile, so `hermes n8n …` and the coding agents started from that terminal act as the right account.
+- **Separate switches and logs:** each profile has its own tags, publish and run switches, and audit log (in that profile's `plugin-data/n8n/`).
+
+Checked on Hermes v0.22.5 with the gateway's own profile switching: two profiles each saw only their own n8n user's workflows; a third, unconfigured profile got "not configured" although the gateway's environment held an owner's key; each profile's audit log stayed in its own folder; and the key never reached any profile's shell.
 
 Hermes loads plugins from each profile's own `plugins/` folder, so install and configure per profile:
 
@@ -143,7 +151,7 @@ hermes -p ops plugins install hosimaz/hermes-n8n --enable
 hermes -p ops n8n setup
 ```
 
-One `n8n-cli` on PATH serves every profile.
+A process that serves only one profile (`hermes -p ops chat`, or a gateway for one profile) follows Hermes' own rule for secrets: the profile's `.env` first, then that process's environment. Don't put another account's `N8N_API_KEY` in the environment of a service that runs a profile.
 
 ---
 
@@ -155,16 +163,18 @@ One `n8n-cli` on PATH serves every profile.
 | The agent overwrites someone's edits | Saving needs the `version_id` the agent read; if the workflow changed since, the save is refused. n8n's public API has no server-side check, so the plugin checks just before saving: a change landing within that one request can still be lost. |
 | The agent sets something live or runs it unasked | Publishing and running are separate switches, both off by default. The tools are not even offered to the model while off. Note that a run uses the latest **saved** version, including the agent's own unpublished draft, with real credentials: allowing runs without publishing still lets the agent run its own changes. |
 | A re-run makes duplicate workflows | `create` refuses a second workflow with the same name unless told otherwise; new workflows are always unpublished. |
-| The agent reaches workflows it should not | n8n's own permissions first (use a member user). Then the tag allowlist, checked for workflows addressed by id and for an execution's workflow. Changing, publishing and running can be narrowed further with `N8N_WRITE_TAGS`. The plugin never edits tags, so the agent cannot move a workflow into its own scope. |
+| The agent reaches workflows it should not | n8n's own permissions first (use a member user). Then the tag allowlist, checked for workflows addressed by id and for an execution's workflow. Changing, publishing and running can be narrowed further with `write_tags`. The plugin never edits tags, so the agent cannot move a workflow into its own scope. |
 | Secrets reach the model | Credentials are never returned by n8n's API. Secrets typed into node parameters (a field named `password`, an `Authorization` header, a value that looks like a key) and secret-looking values in execution data, error messages and webhook responses are masked. A masked value is restored on save only if the string holding it is left exactly as shown, so it cannot be overwritten with the placeholder or copied into new code. Masking keeps secrets out of the model's view; it does not stop a workflow from using them (see below). |
-| The key leaks | Kept in a `chmod 600` file, out of tool results, errors and command lines, out of the agent's shell environment, never sent to a webhook, and never sent after a redirect (which could point to another host). Plain http only for localhost unless allowed. |
+| The key leaks | Read only through Hermes' secret store; kept out of tool results, errors and command lines, out of the agent's shell environment (see below), never sent to a webhook, and never sent after a redirect (which could point to another host). Plain http only for localhost unless allowed. |
 | A failure looks like success | Every failure is an error with a kind. A write or run the server did not confirm is reported as "may have been applied" and never retried blindly. On n8n 2.x+, runs and retries carry an idempotency key (verified honoured), so a request repeated after a dropped connection cannot start a second run; older servers get no automatic repeat at all. |
 | Instructions hidden in workflows or data | Workflow content, execution data and webhook responses are marked as untrusted data, and size-capped. |
-| No record of what the agent did | Every change, publish, run and webhook call is logged (JSON lines, per profile) with who asked. |
+| No record of what the agent did | Every change, publish, run and webhook call is logged (JSON lines, per profile) with the profile and the Hermes session that asked (`hermes sessions` shows who it was), or the platform and user when run from a shell. |
 
 **What the plugin cannot prevent.** An agent that can edit *and* run workflows can use every credential its n8n user can select, and an HTTP or Code node can send data anywhere. It can also get at a masked value without seeing it: point the node that holds it at another address, or read it from another node with an expression. An Execute Workflow node can call workflows outside the tags. The real boundary is what the agent's n8n user can reach, and who can talk to the agent. Keep that user's credentials and shared workflows to what it needs, keep secrets in credentials rather than typed into nodes, and turn running on only where it is needed.
 
 Not offered at all: credentials, users, projects, variables, source control, community packages, and deleting workflows or executions.
+
+**Keeping the key out of the agent's shell** uses a Hermes internal: Hermes hides its own secrets from the commands the agent runs but has no public way yet for a plugin to add its own, so the plugin adds `N8N_API_KEY` to Hermes' list. It works with plugins running inside Hermes (the default). With `plugins.isolation: host` it cannot, and `n8n_status` warns. Either way the shell runs as the same computer user and could read the profile's files: this keeps the key out of casual output, it is not a wall.
 
 ---
 
@@ -185,37 +195,40 @@ Every cell was checked against that version in Docker with a member user's key. 
 
 ## Settings
 
-Per profile, in that profile's `.env`. Only `N8N_URL` and the key are required.
+Per profile, under `plugins.entries.n8n.settings` in that profile's `config.yaml` (`hermes [-p <profile>] config set plugins.entries.n8n.settings.<name> <value>`, or the Desktop app's plugin settings). Only `url` and the key are required.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `N8N_URL` | — | n8n's address, e.g. `https://n8n.example.com`. |
-| `N8N_API_KEY_FILE` | — | File holding the API key, relative to the profile folder (`n8n/api-key`). Must be `chmod 600`. |
-| `N8N_API_KEY` | — | The key itself. Prefer the file. |
-| `N8N_TAGS` | all | Only workflows carrying one of these tags (comma-separated) may be read. |
-| `N8N_WRITE_TAGS` | `N8N_TAGS` | Workflows that may be changed, published or run. |
-| `N8N_CREATE_TAG` | first write tag | Tag stamped on workflows the agent creates; must be a write tag. |
-| `N8N_TOOLS` | `all` | `all`, `read` (inspect only) or `off`. |
-| `N8N_ALLOW_PUBLISH` | `false` | Allow publishing and unpublishing. |
-| `N8N_ALLOW_RUN` | `false` | Allow running, calling webhooks, retrying and stopping. |
-| `N8N_WEBHOOK_URL` | `N8N_URL` | Where n8n's webhooks are served, if different (n8n's own `WEBHOOK_URL`). |
-| `N8N_MAX_CHARS` | `30000` | Most characters of execution data or a webhook response returned at once. |
-| `N8N_TIMEOUT` | `30` | Seconds per API call. |
-| `N8N_CA_FILE` | — | Extra CA certificates (PEM) for a private CA. |
-| `N8N_ALLOW_HTTP` | `false` | Allow plain http for a non-local address (trusted private network only). |
-| `N8N_AUDIT_LOG` | `n8n/audit.log` | Where changes, publishes and runs are logged; `off` disables. |
+| `url` | — | n8n's address, e.g. `https://n8n.example.com`. |
+| `tags` | all | Only workflows carrying one of these tags (comma-separated) may be read. |
+| `write_tags` | `tags` | Workflows that may be changed, published or run. |
+| `create_tag` | first write tag | Tag stamped on workflows the agent creates; must be a write tag. |
+| `tools` | `all` | `all`, `read` (inspect only) or `off`. |
+| `allow_publish` | `false` | Allow publishing and unpublishing. |
+| `allow_run` | `false` | Allow running, calling webhooks, retrying and stopping. |
+| `webhook_url` | `url` | Where n8n's webhooks are served, if different (n8n's own `WEBHOOK_URL`). |
+| `max_chars` | `30000` | Most characters of execution data or a webhook response returned at once. |
+| `timeout` | `30` | Seconds per API call. |
+| `ca_file` | — | Absolute path to extra CA certificates (PEM) for a private CA. |
+| `allow_http` | `false` | Allow plain http for a non-local address (trusted private network only). |
+| `audit_log` | `true` | Log changes, publishes and runs to `plugin-data/n8n/audit.log` in the profile's folder. |
+
+The key is the secret `N8N_API_KEY`, in the profile's `.env` or a Hermes secret source.
+
+**Upgrading from 1.x:** settings moved from `N8N_*` lines in `.env` to `config.yaml`, and the key file is gone. Run `hermes [-p <profile>] n8n setup` once per profile, then delete the old `N8N_*` lines and `n8n/api-key`. `n8n-cli` became `hermes n8n`.
 
 ---
 
 ## Troubleshooting
 
-- **`n8n is not configured for this Hermes profile`**: run `hermes -p <profile> n8n setup`. A named profile never uses the gateway's environment.
+- **`n8n is not configured for the Hermes profile '…'`**: run `hermes -p <profile> n8n setup` for that profile.
+- **`no n8n API key for the Hermes profile '…'`**: the URL is set but `N8N_API_KEY` is not; `hermes -p <profile> n8n setup` (leave the other answers as they were).
 - **The agent sees no workflows**: check `hermes n8n status`. If `workflows_visible` is 0, the n8n user has none (share some, or let it create its own). If `workflows_readable` is 0, none carries the tag, or the tag name has a typo (status warns about tags that do not exist).
 - **`HTTP 403`**: the key's scopes or the n8n user's role do not allow this. `status` lists the scopes the plugin needs.
 - **`refused: changed since you read it`**: someone saved the workflow meanwhile. Read it again and re-apply the change.
 - **`cannot be started directly`**: the workflow starts from a webhook, form or other event. If it is published and has a webhook, use `n8n_trigger_webhook`.
 - **`this webhook requires … authentication`**: the plugin does not hold webhook credentials; call such webhooks another way.
-- **`the server redirected to …`**: set `N8N_URL` (or `N8N_WEBHOOK_URL`) to the final address, usually `https://`.
+- **`the server redirected to …`**: set `url` (or `webhook_url`) to the final address, usually `https://`.
 - **Tools missing after setup**: restart the gateway; check `hermes plugins list` and `hermes tools`.
 
 ---
@@ -226,9 +239,10 @@ Per profile, in that profile's `.env`. Only `N8N_URL` and the key are required.
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
 python -m pytest
+hermes plugins validate . && hermes plugins doctor . --ci    # Hermes' own checks
 ```
 
-The suite runs against a fake n8n that models the behaviour verified on real servers; it never touches the network. See [CONTRIBUTING.md](CONTRIBUTING.md).
+The suite runs against a fake n8n that models the behaviour verified on real servers, and a stand-in for Hermes' per-profile settings and secrets; it never touches the network. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

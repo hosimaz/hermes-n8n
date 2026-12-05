@@ -1,174 +1,247 @@
 """Which n8n account the active Hermes profile uses, and its settings.
 
-Every Hermes profile has its own n8n account, in that profile's ``.env``::
+Every Hermes profile has its own n8n account, read only through Hermes:
 
-    N8N_URL=https://n8n.example.com
-    N8N_API_KEY_FILE=n8n/api-key        # relative to the profile's folder
-    N8N_TAGS=agent                      # optional: only workflows with one of these tags
+* **Settings** live in the profile's ``config.yaml`` under
+  ``plugins.entries.n8n.settings``. ``plugin.yaml`` declares them as
+  ``config_schema``, so the Desktop app shows them as a form. The plugin reads
+  them with ``ctx.get_config``, which resolves the profile being served on every
+  call, also on a gateway that serves several profiles.
+* **The API key** is the secret ``N8N_API_KEY`` in the profile's ``.env`` (or a
+  secret source such as a vault), read with ``agent.secret_scope.get_secret``:
+  on a multiplexed gateway a profile only ever sees its own value.
 
-All ``N8N_*`` values come from ONE source, never a mix:
+Set them with ``hermes -p <profile> n8n setup``, or by hand::
 
-1. the profile's secret scope, when the runtime installs one (authoritative);
-2. the profile's own ``HERMES_HOME/.env``, when it sets ``N8N_URL``;
-3. the process environment, for the **default profile only**.
+    hermes -p ops config set plugins.entries.n8n.settings.url https://n8n.example.com
+    hermes -p ops config set plugins.entries.n8n.settings.tags agent
+    # and N8N_API_KEY in that profile's .env
 
-A named profile without its own ``N8N_URL`` is "not configured": it never falls
-back to the environment, which belongs to whichever profile started the
-gateway. ``n8n-cli`` applies the same rule from the agent's terminal, where
-Hermes sets ``HERMES_HOME`` to the profile being served.
-
-Standard library only: this module also runs outside Hermes (the CLI).
+A profile without its own ``url`` setting is "not configured".
 """
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
-import stat
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
-from . import profile_env
+logger = logging.getLogger(__name__)
 
-URL = "N8N_URL"
-KEYS = (
-    "N8N_URL",
-    "N8N_API_KEY",
-    "N8N_API_KEY_FILE",
-    "N8N_WEBHOOK_URL",
-    "N8N_CA_FILE",
-    "N8N_ALLOW_HTTP",
-    "N8N_TAGS",
-    "N8N_WRITE_TAGS",
-    "N8N_CREATE_TAG",
-    "N8N_TOOLS",
-    "N8N_ALLOW_PUBLISH",
-    "N8N_ALLOW_RUN",
-    "N8N_MAX_CHARS",
-    "N8N_TIMEOUT",
-    "N8N_AUDIT_LOG",
-)
+PLUGIN_ID = "n8n"
+SECRET_ENV = "N8N_API_KEY"
 TOOL_MODES = ("all", "read", "off")
 _TRUE = ("1", "true", "yes", "on")
+
+# Mirrors plugin.yaml's config_schema (a test keeps the two identical).
+SETTINGS: Dict[str, Dict[str, Any]] = {
+    "url": {"type": "str", "default": "", "label": "n8n URL", "required": True,
+            "description": "Base URL of the n8n server, e.g. https://n8n.example.com"},
+    "tags": {"type": "str", "default": "", "label": "Readable workflow tags",
+             "description": "Only workflows carrying one of these tags (comma-separated) may be read. "
+                            "Empty: every workflow the key's n8n user can see."},
+    "write_tags": {"type": "str", "default": "", "label": "Writable workflow tags",
+                   "description": "Workflows with one of these tags may be changed, published or run. "
+                                  "Empty: the readable tags."},
+    "create_tag": {"type": "str", "default": "", "label": "Tag for new workflows",
+                   "description": "Tag put on workflows the agent creates. Empty: the first writable tag."},
+    "tools": {"type": "str", "default": "all", "choices": list(TOOL_MODES), "label": "Agent tools",
+              "description": "all: read and change; read: read only; off: no tools."},
+    "allow_publish": {"type": "bool", "default": False, "label": "Allow publishing",
+                      "description": "Let the agent publish and unpublish workflows (make changes live)."},
+    "allow_run": {"type": "bool", "default": False, "label": "Allow running",
+                  "description": "Let the agent run workflows, call their webhooks, and retry or stop executions."},
+    "webhook_url": {"type": "str", "default": "", "label": "Webhook base URL",
+                    "description": "n8n's WEBHOOK_URL when it differs from the n8n URL."},
+    "max_chars": {"type": "int", "default": 30000, "label": "Max characters",
+                  "description": "Most characters of execution data or a webhook response returned at once."},
+    "timeout": {"type": "int", "default": 30, "label": "Timeout (seconds)",
+                "description": "Seconds per API call."},
+    "ca_file": {"type": "str", "default": "", "label": "CA file",
+                "description": "Absolute path to extra CA certificates (PEM) for a server with a private CA."},
+    "allow_http": {"type": "bool", "default": False, "label": "Allow plain http",
+                   "description": "Allow a plain-http URL that is not localhost (trusted private networks only)."},
+    "audit_log": {"type": "bool", "default": True, "label": "Audit log",
+                  "description": "Log every change, publish and run in the profile's plugin-data folder."},
+    "api_key": {"type": "secret", "env": SECRET_ENV, "label": "API key",
+                "description": "API key of the n8n user made for this agent (a member, not an owner)."},
+}
 
 
 class ConfigError(Exception):
     """The profile's n8n settings are missing or invalid. Safe to show."""
 
 
+# --------------------------------------------------------------------------- #
+# Hermes routes (bound in register(); replaceable in tests)
+# --------------------------------------------------------------------------- #
+_CTX: Any = None
+
+
+def bind(ctx: Any) -> None:
+    """Remember the plugin context, whose ``get_config`` reads this plugin's settings."""
+    global _CTX
+    _CTX = ctx
+
+
+def _get_config(key: str) -> Any:
+    getter = getattr(_CTX, "get_config", None)
+    if not callable(getter):
+        return None
+    try:
+        return getter(key, default=None)
+    except Exception:  # pragma: no cover - defensive
+        logger.debug("n8n: could not read setting %s", key, exc_info=True)
+        return None
+
+
+def get_secret(name: str) -> Optional[str]:
+    """The active profile's secret, through Hermes. None when unset or unscoped."""
+    try:
+        from agent.secret_scope import get_secret as hermes_get_secret
+    except Exception:  # not running inside Hermes
+        return None
+    try:
+        value = hermes_get_secret(name, None)
+    except Exception:  # UnscopedSecretError: no profile scope while multiplexing
+        return None
+    value = None if value is None else str(value).strip()
+    return value or None
+
+
+def profile_name() -> str:
+    try:
+        return str(getattr(_CTX, "profile_name", "") or "default")
+    except Exception:  # pragma: no cover - defensive
+        return "default"
+
+
+def data_dir() -> Optional[Path]:
+    """This plugin's data folder in the active profile (survives updates and removal)."""
+    try:
+        from plugins.plugin_storage import plugin_data_dir
+    except Exception:
+        return None
+    try:
+        return Path(plugin_data_dir(PLUGIN_ID))
+    except Exception:  # pragma: no cover - defensive
+        logger.debug("n8n: no plugin data dir", exc_info=True)
+        return None
+
+
+# --------------------------------------------------------------------------- #
+# The account
+# --------------------------------------------------------------------------- #
 @dataclass
 class Account:
-    home: Path
-    source: str
-    values: Dict[str, str] = field(default_factory=dict)
+    profile: str
+    values: Dict[str, Any] = field(default_factory=dict)
+    secret: Callable[[str], Optional[str]] = field(default=lambda name: get_secret(name))
 
-    def get(self, key: str, default: str = "") -> str:
+    def get(self, key: str) -> str:
         value = self.values.get(key)
-        return default if value is None else str(value).strip()
+        if value is None:
+            value = SETTINGS.get(key, {}).get("default", "")
+        if isinstance(value, (list, tuple)):
+            return ",".join(str(v) for v in value)
+        return str(value).strip()
 
-    def flag(self, key: str, default: bool) -> bool:
-        value = self.get(key)
-        return default if value == "" else value.lower() in _TRUE
+    def flag(self, key: str) -> bool:
+        value = self.values.get(key)
+        if value is None:
+            return bool(SETTINGS[key]["default"])
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in _TRUE
 
     @property
     def url(self) -> str:
-        return self.get(URL).rstrip("/")
+        return self.get("url").rstrip("/")
 
     @property
     def webhook_url(self) -> str:
-        return (self.get("N8N_WEBHOOK_URL") or self.url).rstrip("/")
+        return (self.get("webhook_url") or self.url).rstrip("/")
 
     @property
     def tool_mode(self) -> str:
-        mode = self.get("N8N_TOOLS", "all").lower()
+        mode = self.get("tools").lower()
         return mode if mode in TOOL_MODES else "all"
 
     @property
     def allow_publish(self) -> bool:
-        return self.flag("N8N_ALLOW_PUBLISH", False)
+        return self.flag("allow_publish")
 
     @property
     def allow_run(self) -> bool:
-        return self.flag("N8N_ALLOW_RUN", False)
+        return self.flag("allow_run")
 
     @property
     def max_chars(self) -> int:
-        return _int(self.get("N8N_MAX_CHARS"), 30_000, 2_000, 1_000_000)
+        return _int(self.get("max_chars"), 30_000, 2_000, 1_000_000)
 
     @property
     def timeout(self) -> float:
-        return float(_int(self.get("N8N_TIMEOUT"), 30, 5, 300))
+        return float(_int(self.get("timeout"), 30, 5, 300))
 
     @property
     def read_tags(self) -> List[str]:
-        return _csv(self.get("N8N_TAGS"))
+        return _csv(self.get("tags"))
 
     @property
     def write_tags(self) -> List[str]:
-        return _csv(self.get("N8N_WRITE_TAGS")) or self.read_tags
+        return _csv(self.get("write_tags")) or self.read_tags
 
     @property
     def create_tag(self) -> str:
-        explicit = self.get("N8N_CREATE_TAG")
+        explicit = self.get("create_tag")
         if explicit:
             return explicit
         return self.write_tags[0] if self.write_tags else ""
 
     @property
     def audit_path(self) -> Optional[Path]:
-        value = self.get("N8N_AUDIT_LOG", "n8n/audit.log")
-        if value.lower() in ("off", "false", "0", "none"):
+        if not self.flag("audit_log"):
             return None
-        return resolve_path(self.home, value)
+        folder = data_dir()
+        return folder / "audit.log" if folder is not None else None
 
     @property
     def ca_file(self) -> Optional[str]:
-        value = self.get("N8N_CA_FILE")
-        return str(resolve_path(self.home, value)) if value else None
+        value = self.get("ca_file")
+        return os.path.expanduser(value) if value else None
 
     @property
-    def key_storage(self) -> str:
-        if self.get("N8N_API_KEY_FILE"):
-            return "file"
-        return "value" if self.get("N8N_API_KEY") else "missing"
+    def has_key(self) -> bool:
+        return bool(self.secret(SECRET_ENV))
 
     def api_key(self) -> str:
-        """The API key: N8N_API_KEY_FILE (preferred) or N8N_API_KEY."""
-        path_value = self.get("N8N_API_KEY_FILE")
-        if path_value:
-            path = resolve_path(self.home, path_value)
-            try:
-                mode = path.stat().st_mode
-                text = path.read_text(encoding="utf-8").strip()
-            except OSError as exc:
-                raise ConfigError(f"cannot read N8N_API_KEY_FILE {path}: {exc.strerror}") from None
-            if mode & (stat.S_IRWXG | stat.S_IRWXO):
-                raise ConfigError(f"{path} is readable by other users; run: chmod 600 {path}")
-            if not text:
-                raise ConfigError(f"{path} is empty")
-            return text
-        key = self.get("N8N_API_KEY")
+        key = self.secret(SECRET_ENV)
         if not key:
-            raise ConfigError(f"missing N8N_API_KEY_FILE or N8N_API_KEY ({self.source})")
+            raise ConfigError(
+                f"no n8n API key for the Hermes profile '{self.profile}': set {SECRET_ENV} in that profile's "
+                "secrets (`hermes n8n setup`, or the plugin's settings in the Desktop app)")
         return key
 
     def validate(self) -> None:
-        for name, url in (("N8N_URL", self.url), ("N8N_WEBHOOK_URL", self.webhook_url)):
+        for name, url in (("url", self.url), ("webhook_url", self.webhook_url)):
             parsed = urlparse(url)
             if parsed.scheme not in ("https", "http") or not parsed.hostname:
-                raise ConfigError(f"{name} must be an http(s) URL, got {url!r}")
-            if parsed.scheme == "http" and not (_is_local(parsed.hostname) or self.flag("N8N_ALLOW_HTTP", False)):
+                raise ConfigError(f"the n8n {name} setting must be an http(s) URL, got {url!r}")
+            if parsed.scheme == "http" and not (_is_local(parsed.hostname) or self.flag("allow_http")):
                 raise ConfigError(
-                    f"{name} uses plain http, which would send data unencrypted. "
-                    "Use https, or set N8N_ALLOW_HTTP=true for a trusted private network."
-                )
+                    f"the n8n {name} setting uses plain http, which would send data unencrypted. "
+                    "Use https, or turn on allow_http for a trusted private network.")
+        ca = self.ca_file
+        if ca and not os.path.isabs(ca):
+            raise ConfigError(f"the n8n ca_file setting must be an absolute path, got {ca!r}")
         create = self.create_tag
         if create and self.write_tags and create.lower() not in {t.lower() for t in self.write_tags}:
             raise ConfigError(
-                f"N8N_CREATE_TAG {create!r} is not one of N8N_WRITE_TAGS ({', '.join(self.write_tags)}): "
-                "the agent could not see the workflows it creates"
-            )
+                f"create_tag {create!r} is not one of the writable tags ({', '.join(self.write_tags)}): "
+                "the agent could not see the workflows it creates")
 
 
 def _is_local(host: str) -> bool:
@@ -192,49 +265,13 @@ def _int(value: str, default: int, lo: int, hi: int) -> int:
     return max(lo, min(hi, number))
 
 
-def resolve_path(home: Path, value: str) -> Path:
-    path = Path(os.path.expanduser(value))
-    return path if path.is_absolute() else home / path
-
-
-def default_home() -> Path:
-    return Path.home() / ".hermes"
-
-
-def active_home() -> Path:
-    return profile_env.hermes_home() or default_home()
-
-
-def is_default_home(home: Path) -> bool:
-    try:
-        return home.expanduser().resolve() == default_home().resolve()
-    except OSError:  # pragma: no cover - defensive
-        return home.expanduser() == default_home()
-
-
 def resolve() -> Optional[Account]:
-    """The active profile's account, or None when this profile has none."""
-    home = active_home()
-
-    scoped: Dict[str, str] = {}
-    authoritative = False
-    for key in KEYS:
-        value, auth = profile_env.scoped(key)
-        authoritative = authoritative or auth
-        if value is not None:
-            scoped[key] = value
-    if authoritative:
-        if not (scoped.get(URL) or "").strip():
-            return None
-        return Account(home, "profile secret scope", scoped)
-
-    file_values = profile_env.dotenv()
-    if (file_values.get(URL) or "").strip():
-        return Account(home, str(home / ".env"), {k: file_values[k] for k in KEYS if k in file_values})
-
-    if is_default_home(home) and (os.environ.get(URL) or "").strip():
-        return Account(home, "process environment", {k: os.environ[k] for k in KEYS if k in os.environ})
-    return None
+    """The active profile's account, or None when this profile has no n8n URL."""
+    values = {key: _get_config(key) for key, spec in SETTINGS.items() if spec["type"] != "secret"}
+    values = {k: v for k, v in values.items() if v is not None}
+    if not str(values.get("url") or "").strip():
+        return None
+    return Account(profile_name(), values)
 
 
 def require() -> Account:
@@ -245,10 +282,6 @@ def require() -> Account:
     return acct
 
 
-def not_configured_message(home: Optional[Path] = None) -> str:
-    home = home or active_home()
-    return (
-        "n8n is not configured for this Hermes profile. Set N8N_URL and "
-        f"N8N_API_KEY_FILE (or N8N_API_KEY) in {home / '.env'}, "
-        "or run `hermes n8n setup`."
-    )
+def not_configured_message() -> str:
+    return (f"n8n is not configured for the Hermes profile '{profile_name()}'. Run `hermes n8n setup` in that "
+            f"profile (or set plugins.entries.n8n.settings.url and {SECRET_ENV}).")
