@@ -213,3 +213,17 @@ def test_a_hidden_secret_cannot_be_moved_into_new_code():
 def test_error_text_keeps_its_meaning():
     masked, n = redact.mask({"message": "401 from API: token=sk-live-abcdefghijklmnopqrstu rejected"})
     assert masked["message"] == f"401 from API: token={redact.PLACEHOLDER} rejected" and n == 1
+
+
+def test_env_scrub_can_be_switched_off(monkeypatch):
+    import sys
+    mod = next(sys.modules[m] for m in list(sys.modules) if m.startswith("hermes_") and m.endswith(".env_scrub"))
+    fake = type(sys)("tools.environments.local_env_policy")
+    fake._ALWAYS_STRIP_KEYS = frozenset({"GH_TOKEN"})
+    monkeypatch.setitem(sys.modules, "tools", type(sys)("tools"))
+    monkeypatch.setitem(sys.modules, "tools.environments.local_env_policy", fake)
+    monkeypatch.setenv(mod.SWITCH_ENV, "off")
+    assert mod.install() is False and mod.covered() is False and mod.SWITCH_ENV in mod.reason()
+    assert fake._ALWAYS_STRIP_KEYS == frozenset({"GH_TOKEN"})          # nothing touched
+    monkeypatch.delenv(mod.SWITCH_ENV)
+    assert mod.install() is True and mod.SECRET_ENV_KEYS <= fake._ALWAYS_STRIP_KEYS

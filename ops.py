@@ -737,8 +737,8 @@ class N8n:
             out["webhook_base"] = acct.webhook_url
         out["audit_log"] = str(acct.audit_path) if acct.audit_path else "off"
         if env_scrub.covered() is False:
-            warnings.append(f"{SECRET_ENV} could not be hidden from the agent's shell in this Hermes version or "
-                            "isolation mode: commands the agent runs may see the key")
+            warnings.append(f"{SECRET_ENV} is not hidden from the agent's shell ({env_scrub.reason()}): "
+                            "commands the agent runs may see the key")
         if warnings:
             out["warnings"] = warnings
         return out
