@@ -3,6 +3,19 @@
 Versions follow [SemVer](https://semver.org): a new tool or setting is a minor
 version, a fix is a patch.
 
+## 2.1.0
+
+- A profile's secrets now come only from that profile: its `.env`, its secret sources (`hermes secrets`)
+  and administrator-managed values. The plugin no longer falls back to the process environment. Before,
+  `hermes -p <profile> n8n …` run from a shell that held another account's `N8N_API_KEY` acted as that
+  account when the profile had no value of its own.
+- On a gateway serving several profiles, a call that belongs to no profile gets no secret (it used to
+  be refused by Hermes; the result is the same, "not configured").
+
+**Upgrade note:** if you gave Hermes the credential only through the process environment (a systemd
+`Environment=` line, `op run`, an exported variable), put it in the profile's `.env` or a secret source
+instead: `hermes -p <profile> n8n setup`. `hermes n8n status` shows whether the profile has one.
+
 ## 2.0.1
 
 - `HERMES_PLUGINS_SHELL_SCRUB=off` in the gateway's environment turns off hiding the secrets from the
