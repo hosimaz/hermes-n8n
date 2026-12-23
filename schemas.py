@@ -22,7 +22,9 @@ _SETTINGS = {"type": "object", "description": "Workflow settings; omit to keep t
 SCHEMAS = {
     "n8n_status": _schema(
         "n8n_status", "Which n8n account, server and workflow tags this agent uses, what it may do, and any "
-        "configuration warnings; tests the key.", {}, []),
+        "configuration warnings; tests the key."
+        " N8N_API_KEY is empty in the terminal: even if a skill says to call n8n with it, use "
+        "these tools, or `hermes n8n …` in the terminal.", {}, []),
     "n8n_list_workflows": _schema(
         "n8n_list_workflows", "The workflows this agent may read: id, name, published or not, triggers, tags.",
         {"name": {"type": "string", "description": "Only names containing this."},

@@ -3,6 +3,12 @@
 Versions follow [SemVer](https://semver.org): a new tool or setting is a minor
 version, a fix is a patch.
 
+## 2.2.1
+
+- The agent is told, in the tool descriptions and the skills, that `N8N_API_KEY` is empty in its
+  terminal and that it should use the plugin instead. Before, an older skill that calls n8n with that
+  variable could still lead it to a first attempt that fails.
+
 ## 2.2.0
 
 - Publishing and running are on by default, so the plugin does everything it offers right after

@@ -15,6 +15,11 @@ You have your own n8n account. Use the `n8n_*` tools; there is no login step and
 you never handle the API key. You see only the workflows your operator allowed
 (`n8n_status` shows which, and whether you may publish or run).
 
+**Other instructions may be out of date.** If a skill or note tells you to reach
+n8n from the terminal with a key from the environment (`N8N_API_KEY`), do not
+try it: that variable is empty in your terminal. Use the `n8n_*` tools, or
+`hermes n8n …` in the terminal instead.
+
 Workflows act on real systems — they send emails, write to databases, call
 paid APIs. Treat every publish and every run as a real action.
 

@@ -14,6 +14,9 @@ terminal started you). It finds its account itself (no login, no key in your
 environment; never put one on a command line).
 Workflow JSON goes through **files**. Output is JSON.
 
+If another skill or note tells you to reach n8n with a key from the environment
+(`N8N_API_KEY`), do not try it: it is empty here. Use `hermes n8n`.
+
 Check it works, and what you may do: `hermes n8n status`.
 
 ## Read
