@@ -65,7 +65,7 @@ def test_tag_defaults(monkeypatch, clean_env):
     use(monkeypatch, home)
     acct = account.require()
     assert acct.write_tags == ["agent", "reports"] and acct.create_tag == "agent"
-    assert not acct.allow_publish and not acct.allow_run
+    assert acct.allow_publish and acct.allow_run
     assert acct.audit_path == home / "plugin-data" / "n8n" / "audit.log"
 
 

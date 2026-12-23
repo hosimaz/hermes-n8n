@@ -3,6 +3,26 @@
 Versions follow [SemVer](https://semver.org): a new tool or setting is a minor
 version, a fix is a patch.
 
+## 2.2.0
+
+- Publishing and running are on by default, so the plugin does everything it offers right after
+  `hermes n8n setup`. `allow_publish: false` and `allow_run: false` turn them off.
+- `tools: read` and `tools: off` now also refuse publishing and running through `hermes n8n` in the
+  agent's shell. Before, those modes only removed the agent's tools, and the two switches alone decided
+  what the commands could do.
+
+**Upgrade note:** a profile that never set `allow_publish` or `allow_run` can publish and run workflows
+after this update. To keep it as it was:
+
+```bash
+hermes -p <profile> config set plugins.entries.n8n.settings.allow_publish false
+hermes -p <profile> config set plugins.entries.n8n.settings.allow_run false
+```
+
+An API key limited to the scopes for reading and changing needs the publishing and running scopes too
+(`hermes n8n status` lists them); without them n8n answers 403. A profile that had `tools: off` with
+`allow_run: true` to run workflows only from the shell needs `tools: all`.
+
 ## 2.1.1
 
 - The profile a gateway is started as now follows the same rule as every other profile when the gateway

@@ -50,9 +50,9 @@ SETTINGS: Dict[str, Dict[str, Any]] = {
                    "description": "Tag put on workflows the agent creates. Empty: the first writable tag."},
     "tools": {"type": "str", "default": "all", "choices": list(TOOL_MODES), "label": "Agent tools",
               "description": "all: read and change; read: read only; off: no tools."},
-    "allow_publish": {"type": "bool", "default": False, "label": "Allow publishing",
+    "allow_publish": {"type": "bool", "default": True, "label": "Allow publishing",
                       "description": "Let the agent publish and unpublish workflows (make changes live)."},
-    "allow_run": {"type": "bool", "default": False, "label": "Allow running",
+    "allow_run": {"type": "bool", "default": True, "label": "Allow running",
                   "description": "Let the agent run workflows, call their webhooks, and retry or stop executions."},
     "webhook_url": {"type": "str", "default": "", "label": "Webhook base URL",
                     "description": "n8n's WEBHOOK_URL when it differs from the n8n URL."},
@@ -240,11 +240,13 @@ class Account:
 
     @property
     def allow_publish(self) -> bool:
-        return self.flag("allow_publish")
+        """On unless switched off; never with ``tools`` read or off, also for ``hermes n8n`` in a shell."""
+        return self.tool_mode == "all" and self.flag("allow_publish")
 
     @property
     def allow_run(self) -> bool:
-        return self.flag("allow_run")
+        """On unless switched off; never with ``tools`` read or off, also for ``hermes n8n`` in a shell."""
+        return self.tool_mode == "all" and self.flag("allow_run")
 
     @property
     def max_chars(self) -> int:

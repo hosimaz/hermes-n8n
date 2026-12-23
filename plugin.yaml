@@ -1,7 +1,7 @@
 name: n8n
 label: n8n
 kind: standalone
-version: 2.1.1
+version: 2.2.0
 manifest_version: 2
 api_version: 1
 requires_hermes: ">=0.22.5"
@@ -39,8 +39,8 @@ config_schema:
   write_tags: {"type": "str", "default": "", "label": "Writable workflow tags", "description": "Workflows with one of these tags may be changed, published or run. Empty: the readable tags."}
   create_tag: {"type": "str", "default": "", "label": "Tag for new workflows", "description": "Tag put on workflows the agent creates. Empty: the first writable tag."}
   tools: {"type": "str", "default": "all", "choices": ["all", "read", "off"], "label": "Agent tools", "description": "all: read and change; read: read only; off: no tools."}
-  allow_publish: {"type": "bool", "default": false, "label": "Allow publishing", "description": "Let the agent publish and unpublish workflows (make changes live)."}
-  allow_run: {"type": "bool", "default": false, "label": "Allow running", "description": "Let the agent run workflows, call their webhooks, and retry or stop executions."}
+  allow_publish: {"type": "bool", "default": true, "label": "Allow publishing", "description": "Let the agent publish and unpublish workflows (make changes live)."}
+  allow_run: {"type": "bool", "default": true, "label": "Allow running", "description": "Let the agent run workflows, call their webhooks, and retry or stop executions."}
   webhook_url: {"type": "str", "default": "", "label": "Webhook base URL", "description": "n8n's WEBHOOK_URL when it differs from the n8n URL."}
   max_chars: {"type": "int", "default": 30000, "label": "Max characters", "description": "Most characters of execution data or a webhook response returned at once."}
   timeout: {"type": "int", "default": 30, "label": "Timeout (seconds)", "description": "Seconds per API call."}

@@ -18,7 +18,8 @@ Rules:
   if the workflow changed since. n8n's public API has no server-side check, so
   a change landing in the moment between that check and the save can still be
   overwritten; the window is a single request.
-* **Going live and running are separate switches**, both off by default:
+* **Going live and running are separate switches**, both on by default and both
+  off when ``tools`` is not ``all``:
   ``allow_publish`` (publish/unpublish) and ``allow_run`` (run, call a
   workflow's webhook, retry, stop).
 * **Secrets stay hidden.** Typed-in secrets in node parameters and secret-looking
@@ -170,6 +171,9 @@ class N8n:
 
     def _need(self, flag: bool, setting: str, what: str) -> None:
         if not flag:
+            if self.acct.tool_mode != "all":
+                raise PolicyError(f"{what} is turned off for this agent (the n8n plugin's tools is "
+                                  f"{self.acct.tool_mode}; it needs all)")
             raise PolicyError(f"{what} is turned off for this agent (the n8n plugin's {setting} setting is false)")
 
     def modern(self) -> bool:

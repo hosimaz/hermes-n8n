@@ -265,9 +265,9 @@ def cmd_setup() -> int:
         print(f"No API key yet: set {account.SECRET_ENV} before using the plugin.", file=sys.stderr)
         return EXIT_CONFIG
     print("\nSaved: settings in plugins.entries.n8n.settings, the key as N8N_API_KEY in this profile's .env.")
-    print("Publishing and running stay off until you turn them on:")
-    print("  hermes config set plugins.entries.n8n.settings.allow_publish true")
-    print("  hermes config set plugins.entries.n8n.settings.allow_run true")
+    print("The agent may publish and run workflows. To turn either off:")
+    print("  hermes config set plugins.entries.n8n.settings.allow_publish false")
+    print("  hermes config set plugins.entries.n8n.settings.allow_run false")
     print("Testing...\n")
     return run(["status"])
 

@@ -62,7 +62,7 @@ shape of an existing workflow of the same kind (`hermes n8n get`) rather than
 writing node parameters from memory: parameter names change between node
 versions (`typeVersion`).
 
-## Publish and run (only when the agent's operator allowed it)
+## Publish and run (unless the agent's operator turned them off)
 
 ```bash
 hermes n8n publish <id>                      # goes live: schedules fire, webhooks listen

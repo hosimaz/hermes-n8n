@@ -65,12 +65,12 @@ def test_settings_come_typed_or_as_strings(fake, monkeypatch, clean_env):
     key = fake.add_user("u", "u@example.test")
     home = make_profile(clean_env / ".hermes" / "profiles" / "t", fake.url, key)
     use(monkeypatch, home)
-    conftest.hermes().settings["t"].update(allow_run=True, tags=["agent", "reports"], max_chars=50000)
+    conftest.hermes().settings["t"].update(allow_run=True, allow_publish=False, tags=["agent", "reports"], max_chars=50000)
     acct = account.require()
-    assert acct.allow_run and acct.read_tags == ["agent", "reports"] and acct.max_chars == 50000
-    conftest.hermes().settings["t"].update(allow_run="false", tags="agent")
+    assert acct.allow_run and not acct.allow_publish and acct.read_tags == ["agent", "reports"] and acct.max_chars == 50000
+    conftest.hermes().settings["t"].update(allow_run="false", allow_publish="true", tags="agent")
     acct = account.require()
-    assert not acct.allow_run and acct.read_tags == ["agent"] and not acct.allow_publish
+    assert not acct.allow_run and acct.read_tags == ["agent"] and acct.allow_publish
 
 
 def run_cli(capsys, *args):
@@ -115,7 +115,14 @@ def test_cli_round_trip(fake, monkeypatch, clean_env, tmp_path, capsys):
     wf_file.write_text(json.dumps(wf))
     assert run_cli(capsys, "update", wid, "--file", str(wf_file))[0] == 0
     assert run_cli(capsys, "update", wid, "--file", str(wf_file))[0] == 3   # same file, old version_id
+    settings = conftest.hermes().settings["alpha"]
+    settings["allow_run"] = False
     assert run_cli(capsys, "run", wid)[0] == 4                               # running is off
+    del settings["allow_run"]
+    settings["tools"] = "read"
+    assert run_cli(capsys, "run", wid)[0] == 4                               # read only: also in the shell
+    del settings["tools"]
+    assert run_cli(capsys, "run", wid)[0] == 0                               # on by default
     empty = tmp_path / "empty.json"
     empty.write_text("")
     assert run_cli(capsys, "update", wid, "--file", str(empty))[0] == 4     # not JSON: refused

@@ -1,6 +1,6 @@
 # n8n plugin for Hermes Agent
 
-Give your [Hermes](https://github.com/NousResearch/hermes-agent) AI agent its own account on your [n8n](https://n8n.io). The agent can find workflows, work out why a run failed, and change workflows without touching what is live. If you allow it, it can also publish workflows and run them. It hands the same access to the coding agents it starts (Claude Code, Codex) through `hermes n8n` commands, which is where bigger workflows get built. Every Hermes profile uses its **own** n8n account, and you decide which workflows each agent may see, change and run.
+Give your [Hermes](https://github.com/NousResearch/hermes-agent) AI agent its own account on your [n8n](https://n8n.io). The agent can find workflows, work out why a run failed, change workflows without touching what is live, and publish and run them. Publishing and running each have a switch to turn them off. It hands the same access to the coding agents it starts (Claude Code, Codex) through `hermes n8n` commands, which is where bigger workflows get built. Every Hermes profile uses its **own** n8n account, and you decide which workflows each agent may see, change and run.
 
 > A community plugin, not affiliated with Nous Research or n8n.
 
@@ -32,10 +32,10 @@ Tested end to end against n8n **1.80, 1.123, 2.50 and 3.4**, and run in Hermes v
 | `n8n_create_workflow` | Create a workflow, **unpublished**. Refuses a duplicate name. | `tools: all` |
 | `n8n_update_workflow` | Save changes, checked against the version read. A **draft** on a published workflow. | `tools: all` |
 | `n8n_archive_workflow` | Archive an unpublished workflow (reversible). | `tools: all` |
-| `n8n_publish_workflow` / `n8n_unpublish_workflow` | Put a workflow live, or stop it. | `allow_publish: true` |
-| `n8n_run_workflow` | Run a manual-trigger workflow now; can wait for the result. | `allow_run: true` |
-| `n8n_trigger_webhook` | Call a published workflow's own webhook with a payload. | `allow_run: true` |
-| `n8n_retry_execution` / `n8n_stop_execution` | Retry a failed run, stop a running one. | `allow_run: true` |
+| `n8n_publish_workflow` / `n8n_unpublish_workflow` | Put a workflow live, or stop it. | `tools: all`, unless `allow_publish: false` |
+| `n8n_run_workflow` | Run a manual-trigger workflow now; can wait for the result. | `tools: all`, unless `allow_run: false` |
+| `n8n_trigger_webhook` | Call a published workflow's own webhook with a payload. | `tools: all`, unless `allow_run: false` |
+| `n8n_retry_execution` / `n8n_stop_execution` | Retry a failed run, stop a running one. | `tools: all`, unless `allow_run: false` |
 
 **`hermes n8n` commands**, for the agent's terminal and its coding sub-agents. Workflow JSON goes through files:
 
@@ -103,11 +103,11 @@ It asks for the n8n URL, the API key (hidden as you type) and the tag(s), saves 
 
 In the Hermes Desktop app the same settings appear as a form under **Settings → Plugins → n8n**.
 
-Publishing and running stay **off**. Turn them on per profile when you are ready:
+Publishing and running are **on**, so there is nothing more to set. To turn either off for a profile:
 
 ```bash
-hermes config set plugins.entries.n8n.settings.allow_publish true   # publish / unpublish
-hermes config set plugins.entries.n8n.settings.allow_run true       # run, call webhooks, retry, stop
+hermes config set plugins.entries.n8n.settings.allow_publish false   # publish / unpublish
+hermes config set plugins.entries.n8n.settings.allow_run false       # run, call webhooks, retry, stop
 ```
 
 ### Step 5. Let coding agents use it (optional)
@@ -178,7 +178,7 @@ The credential is only ever read from the profile itself: its `.env`, its secret
 |---|---|
 | An edit changes what is running | Saving a published workflow keeps the published version live; the change waits as a draft (n8n 2.x+). The plugin confirms afterwards that the published version did not change, and reports loudly if a server put it live anyway. On n8n 1.x, or a server whose version it cannot confirm, any save goes live at once, so editing a published workflow is refused unless publishing is allowed and asked for explicitly. |
 | The agent overwrites someone's edits | Saving needs the `version_id` the agent read; if the workflow changed since, the save is refused. n8n's public API has no server-side check, so the plugin checks just before saving: a change landing within that one request can still be lost. |
-| The agent sets something live or runs it unasked | Publishing and running are separate switches, both off by default. The tools are not even offered to the model while off. Note that a run uses the latest **saved** version, including the agent's own unpublished draft, with real credentials: allowing runs without publishing still lets the agent run its own changes. |
+| The agent sets something live or runs it unasked | Publishing and running are on by default, each with its own switch (`allow_publish`, `allow_run`); `tools: read` turns both off, for the tools and for `hermes n8n`. The tools are not even offered to the model while off. The agent's skill tells it to confirm with whoever asked before a publish or run whose effect is large or hard to undo; that is guidance, not a lock. Note that a run uses the latest **saved** version, including the agent's own unpublished draft, with real credentials: allowing runs without publishing still lets the agent run its own changes. |
 | A re-run makes duplicate workflows | `create` refuses a second workflow with the same name unless told otherwise; new workflows are always unpublished. |
 | The agent reaches workflows it should not | n8n's own permissions first (use a member user). Then the tag allowlist, checked for workflows addressed by id and for an execution's workflow. Changing, publishing and running can be narrowed further with `write_tags`. The plugin never edits tags, so the agent cannot move a workflow into its own scope. |
 | Secrets reach the model | Credentials are never returned by n8n's API. Secrets typed into node parameters (a field named `password`, an `Authorization` header, a value that looks like a key) and secret-looking values in execution data, error messages and webhook responses are masked. A masked value is restored on save only if the string holding it is left exactly as shown, so it cannot be overwritten with the placeholder or copied into new code. Masking keeps secrets out of the model's view; it does not stop a workflow from using them (see below). |
@@ -187,7 +187,7 @@ The credential is only ever read from the profile itself: its `.env`, its secret
 | Instructions hidden in workflows or data | Workflow content, execution data and webhook responses are marked as untrusted data, and size-capped. |
 | No record of what the agent did | Every change, publish, run and webhook call is logged (JSON lines, per profile) with the profile and the Hermes session that asked (`hermes sessions` shows who it was), or the platform and user when run from a shell. |
 
-**What the plugin cannot prevent.** An agent that can edit *and* run workflows can use every credential its n8n user can select, and an HTTP or Code node can send data anywhere. It can also get at a masked value without seeing it: point the node that holds it at another address, or read it from another node with an expression. An Execute Workflow node can call workflows outside the tags. The real boundary is what the agent's n8n user can reach, and who can talk to the agent. Keep that user's credentials and shared workflows to what it needs, keep secrets in credentials rather than typed into nodes, and turn running on only where it is needed.
+**What the plugin cannot prevent.** An agent that can edit *and* run workflows can use every credential its n8n user can select, and an HTTP or Code node can send data anywhere. It can also get at a masked value without seeing it: point the node that holds it at another address, or read it from another node with an expression. An Execute Workflow node can call workflows outside the tags. The real boundary is what the agent's n8n user can reach, and who can talk to the agent. Keep that user's credentials and shared workflows to what it needs, keep secrets in credentials rather than typed into nodes, and set `allow_run: false` where the agent has no need to run anything.
 
 Not offered at all: credentials, users, projects, variables, source control, community packages, and deleting workflows or executions.
 
@@ -223,8 +223,8 @@ Per profile, under `plugins.entries.n8n.settings` in that profile's `config.yaml
 | `write_tags` | `tags` | Workflows that may be changed, published or run. |
 | `create_tag` | first write tag | Tag stamped on workflows the agent creates; must be a write tag. |
 | `tools` | `all` | `all`, `read` (inspect only) or `off`. |
-| `allow_publish` | `false` | Allow publishing and unpublishing. |
-| `allow_run` | `false` | Allow running, calling webhooks, retrying and stopping. |
+| `allow_publish` | `true` | Allow publishing and unpublishing (needs `tools: all`). |
+| `allow_run` | `true` | Allow running, calling webhooks, retrying and stopping (needs `tools: all`). |
 | `webhook_url` | `url` | Where n8n's webhooks are served, if different (n8n's own `WEBHOOK_URL`). |
 | `max_chars` | `30000` | Most characters of execution data or a webhook response returned at once. |
 | `timeout` | `30` | Seconds per API call. |

@@ -4,8 +4,8 @@ The ``tools`` setting: all (default) | read | off.
 
 * Read: status, list workflows, get a workflow, list executions, get an execution.
 * Write: create, update (saved as a draft on a published workflow), archive.
-* the ``allow_publish`` setting adds publish / unpublish.
-* the ``allow_run`` setting adds run, call webhook, retry, stop.
+* Publish / unpublish, unless the ``allow_publish`` setting is off.
+* Run, call webhook, retry, stop, unless the ``allow_run`` setting is off.
 
 Workflow content and execution data are marked as untrusted and size-bounded;
 secret-looking values are masked; failures are errors, never empty results.

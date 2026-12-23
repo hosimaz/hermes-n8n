@@ -156,6 +156,7 @@ def test_update_cannot_move_a_workflow_out_of_or_into_scope(env):
 
 def test_publish_flag_on_update_needs_the_switch(env):
     fake, ids, setup = env
+    setup("N8N_ALLOW_PUBLISH=false\n")
     wf = _edit(fake, ids["hook"], "two")
     assert call("n8n_update_workflow", id=ids["hook"], base_version_id=wf["version_id"], nodes=wf["nodes"],
                 publish=True)["kind"] == "not_allowed"
@@ -227,6 +228,7 @@ def test_v1_has_no_api_runs(env):
 # --------------------------------------------------------------------------- publish
 def test_publish_and_unpublish_need_the_switch(env):
     fake, ids, setup = env
+    setup("N8N_ALLOW_PUBLISH=false\n")
     assert call("n8n_unpublish_workflow", id=ids["hook"])["kind"] == "not_allowed"
     assert not tools.publish_available()
     setup("N8N_ALLOW_PUBLISH=true\n")
@@ -252,6 +254,7 @@ def test_archive_refuses_a_published_workflow(env):
 # --------------------------------------------------------------------------- run
 def test_run_needs_the_switch_and_uses_an_idempotency_key(env):
     fake, ids, setup = env
+    setup("N8N_ALLOW_RUN=false\n")
     assert call("n8n_run_workflow", id=ids["mine"])["kind"] == "not_allowed"
     assert not tools.run_available()
     setup("N8N_ALLOW_RUN=true\n")
@@ -315,6 +318,7 @@ def test_webhook_with_auth_is_refused(env):
 
 def test_retry_and_stop(env):
     fake, ids, setup = env
+    setup("N8N_ALLOW_RUN=false\n")
     ex = fake._execute(fake.workflows[ids["mine"]], "manual")
     assert call("n8n_retry_execution", id=ex["id"])["kind"] == "not_allowed"
     setup("N8N_ALLOW_RUN=true\n")
@@ -340,10 +344,35 @@ def test_status_warnings(fake, monkeypatch, clean_env):
     assert st["user"] == "boss@example.test" and owner not in json.dumps(st)
 
 
+def test_publishing_and_running_work_without_extra_settings(env):
+    fake, ids, _ = env
+    assert tools.publish_available() and tools.run_available()
+    st = call("n8n_status")
+    assert st["publishing"] is True and st["running"] is True
+    assert {"workflow:activate", "workflow:execute"} <= set(st["recommended_scopes"])
+    assert call("n8n_unpublish_workflow", id=ids["hook"])["published"] is False
+    assert call("n8n_publish_workflow", id=ids["hook"])["published"] is True
+    assert call("n8n_run_workflow", id=ids["mine"], wait_seconds=5)["execution"]["status"] == "success"
+
+
+@pytest.mark.parametrize("mode", ["read", "off"])
+def test_publishing_and_running_need_tools_all_below_the_tools_too(env, mode):
+    # `hermes n8n` runs the same operations without the tools' availability check.
+    fake, ids, setup = env
+    setup(f"N8N_TOOLS={mode}\nN8N_ALLOW_RUN=true\nN8N_ALLOW_PUBLISH=true\n")
+    before = len(fake.requests)
+    for name, args in (("n8n_publish_workflow", {"id": ids["mine"]}), ("n8n_unpublish_workflow", {"id": ids["hook"]}),
+                       ("n8n_run_workflow", {"id": ids["mine"]}), ("n8n_trigger_webhook", {"id": ids["hook"]})):
+        out = call(name, **args)
+        assert out["kind"] == "not_allowed" and f"tools is {mode}" in out["error"], (name, out)
+    assert len(fake.requests) == before
+
+
 def test_read_only_mode(env):
     fake, ids, setup = env
     setup("N8N_TOOLS=read\nN8N_ALLOW_RUN=true\n")
     assert tools.read_available() and not tools.write_available() and not tools.run_available()
+    assert not tools.publish_available()
     setup("N8N_TOOLS=off\n")
     assert not tools.read_available()
 

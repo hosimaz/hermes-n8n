@@ -1,7 +1,7 @@
 ---
 name: n8n
-description: Work with the team's n8n automations — find a workflow, see why a run failed, change a workflow without breaking what is live, and (when allowed) publish it or run it. Use whenever a task involves an n8n workflow, an automation, a webhook flow or a failed execution.
-version: 1.0.0
+description: Work with the team's n8n automations — find a workflow, see why a run failed, change a workflow without breaking what is live, and publish it or run it. Use whenever a task involves an n8n workflow, an automation, a webhook flow or a failed execution.
+version: 1.1.0
 platforms: [linux, macos]
 metadata:
   hermes:
@@ -63,7 +63,7 @@ a coding agent, do (it has the `hermes n8n` commands and its own skill). Small e
 workflows you can do here with `n8n_create_workflow` — it creates the workflow
 **unpublished**, and refuses a second workflow with the same name.
 
-## Publishing and running (only if your operator turned them on)
+## Publishing and running (unless your operator turned them off)
 
 - `n8n_publish_workflow` puts the workflow live: schedules fire, webhooks
   listen. `n8n_unpublish_workflow` stops them.
@@ -75,7 +75,7 @@ workflows you can do here with `n8n_create_workflow` — it creates the workflow
 
 Before publishing or running a workflow that others depend on, check who owns
 it and whether they expect it; confirm with the person who asked you when the
-effect is large or hard to undo. If these tools are missing, the switch is off:
+effect is large or hard to undo. If these tools are missing, your operator turned them off:
 say so, do not look for another way.
 
 ## When something fails
