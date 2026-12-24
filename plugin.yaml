@@ -1,7 +1,7 @@
 name: n8n
 label: n8n
 kind: standalone
-version: 2.2.3
+version: 2.2.4
 manifest_version: 2
 api_version: 1
 requires_hermes: ">=0.22.5"
